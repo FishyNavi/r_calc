@@ -1,7 +1,5 @@
 use std::{collections::HashMap, fmt::Display};
 
-use crate::Expr::{Assign, Num};
-
 #[derive(Debug, PartialEq, Clone)]
 enum Token {
     Number(f64),
@@ -28,6 +26,7 @@ enum Token {
     Or,
     Not,
 }
+
 impl Display for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:?}", self) // :?
@@ -42,6 +41,19 @@ enum CmpOp {
     Le,
     Ge,
 }
+impl Display for CmpOp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CmpOp::EqEq => write!(f, "=="),
+            CmpOp::NotEq => write!(f, "!="),
+            CmpOp::Lt => write!(f, "<"),
+            CmpOp::Gt => write!(f, ">"),
+            CmpOp::Le => write!(f, "<="),
+            CmpOp::Ge => write!(f, ">="),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Expr {
     Num(f64),
@@ -60,6 +72,31 @@ enum Expr {
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
+}
+
+impl Display for Expr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Expr::Num(x) => write!(f, "{}", x),
+            Expr::Var(x) => write!(f, "{}", x),
+            Expr::Neg(x) => write!(f, "-({})", x),
+            Expr::Pow(l, r) => write!(f, "({} ^ {})", l, r),
+            Expr::Add(l, r) => write!(f, "({} + {})", l, r),
+            Expr::Min(l, r) => write!(f, "({} - {})", l, r),
+            Expr::Mul(l, r) => write!(f, "({} * {})", l, r),
+            Expr::Div(l, r) => write!(f, "({} / {})", l, r),
+            Expr::Cmp(op, l, r) => write!(f, "({} {} {})", l, op, r),
+            Expr::And(l, r) => write!(f, "({} & {})", l, r),
+            Expr::Or(l, r) => write!(f, "({} | {})", l, r),
+            Expr::Not(x) => write!(f, "!({})", x),
+            Expr::FuncCall(name, args) => {
+                let args_str: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+                write!(f, "{}({})", name, args_str.join(", "))
+            }
+            Expr::Assign(name, val) => write!(f, "{} = {}", name, val),
+            Expr::NoOp => Ok(()),
+        }
+    }
 }
 
 const BUILTINS: [&str; 3] = ["if", "floor", "mod"];
@@ -448,7 +485,7 @@ impl Parser {
             self.pos += 2;
             let value = self.parse_stat()?.collapse();
 
-            return Ok(Assign(n, Box::new(value)));
+            return Ok(Expr::Assign(n, Box::new(value)));
         }
 
         if let Some(Token::Function(name)) = self.peek().cloned()
@@ -720,6 +757,86 @@ impl VariableTable {
     }
 }
 
+fn highlight(src: &str) -> String {
+    const RESET: &str = "\x1b[0m";
+    const YELLOW: &str = "\x1b[33m"; // numbers
+    const GREEN: &str = "\x1b[32m"; // variables
+    const CYAN: &str = "\x1b[36m"; // function names
+    const MAGENTA: &str = "\x1b[35m"; // operators
+    const GRAY: &str = "\x1b[90m"; // punctuation
+    const RED: &str = "\x1b[31m"; // bad input
+
+    let chars: Vec<char> = src.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut prev: Option<char> = None;
+
+    let paint = |out: &mut String, color: &str, text: &str| {
+        out.push_str(color);
+        out.push_str(text);
+        out.push_str(RESET);
+    };
+
+    while i < chars.len() {
+        let c = chars[i];
+
+        if c.is_whitespace() {
+            i += 1;
+        } else if c.is_ascii_digit() {
+            let s = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            paint(&mut out, YELLOW, &chars[s..i].iter().collect::<String>());
+            prev = Some('x');
+        } else if c.is_ascii_lowercase() {
+            let s = i;
+            while i < chars.len() && chars[i].is_ascii_lowercase() {
+                i += 1;
+            }
+            let color = if chars.get(i) == Some(&'(') {
+                CYAN
+            } else if i - s == 1 {
+                GREEN
+            } else {
+                RED
+            };
+            paint(&mut out, color, &chars[s..i].iter().collect::<String>());
+            prev = Some('x');
+        } else if "+-*/^=!<>&|".contains(c) {
+            let op: String = if "=!<>".contains(c) && chars.get(i + 1) == Some(&'=') {
+                i += 2;
+                format!("{}=", c)
+            } else {
+                i += 1;
+                c.to_string()
+            };
+            let unary = prev.map_or(true, |p| "+-*/^=!<>&|(,;".contains(p));
+            if op == "!" || (unary && (op == "-" || op == "+")) {
+                paint(&mut out, MAGENTA, &op);
+            } else {
+                out.push(' ');
+                paint(&mut out, MAGENTA, &op);
+                out.push(' ');
+            }
+            prev = Some(c);
+        } else if c == ',' || c == ';' {
+            i += 1;
+            paint(&mut out, GRAY, &c.to_string());
+            out.push(' ');
+            prev = Some(c);
+        } else if c == '(' || c == ')' {
+            i += 1;
+            paint(&mut out, GRAY, &c.to_string());
+            prev = Some(c);
+        } else {
+            i += 1;
+            paint(&mut out, RED, &c.to_string());
+            prev = Some('x');
+        }
+    }
+    out.trim_end().to_string()
+}
 pub fn main() {
     const PRELUDE: &str = "d(a)=if(a==0|a==2,67,a);";
     let input: &str = "a=1; b=a; a=5; b ";
@@ -727,8 +844,7 @@ pub fn main() {
     let expr = format!("{}{}", PRELUDE, input);
     let mut tokenizer = Tokenizer::new(expr.clone());
     let tokens = tokenizer.tokenize();
-    println!("Expression: {}", expr);
-    println!("Tokens: {:?}", tokens);
+    println!("Expression: {}", highlight(&expr));
     let mut parser = Parser {
         tokens,
         pos: 0,
@@ -736,19 +852,20 @@ pub fn main() {
         functions: FunctionTable(HashMap::new()),
     };
     let ast = parser.parse();
-    println!("Tree: {:?}", ast);
 
     let mut vars = parser.variables;
     let func = &parser.functions;
     if let Ok(exprs) = ast {
         for expr in exprs {
-            println!("Expr: {:?}", expr);
+            if matches!(expr, Expr::NoOp) {
+                continue;
+            }
+            println!("{};", highlight(&expr.to_string()));
             match expr.collapse() {
-                Expr::NoOp => continue,
                 Expr::Assign(n, v) => match v.eval(&vars, func, 0) {
                     Ok(v) => {
                         vars.set_var(n, Expr::Num(v));
-                        println!("{} = {}", n, v)
+                        println!("{} = {}", n, v);
                     }
                     Err(e) => println!("Error: {}", e),
                 },
@@ -757,6 +874,7 @@ pub fn main() {
                     Err(e) => println!("Error: {}", e),
                 },
             }
+            println!();
         }
     }
 }
