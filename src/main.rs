@@ -203,14 +203,14 @@ impl Parser {
     }
 
     // The one to rule them all
-    fn parse(&mut self) -> Result<Expr, String> {
-        let mut last_expr = self.parse_stat()?;
+    fn parse(&mut self) -> Result<Vec<Expr>, String> {
+        let mut out = vec![self.parse_stat()?];
         while self.peek() == Some(&Token::Semicolon) {
             self.next();
             if self.peek().is_none() {
                 break;
             }
-            last_expr = self.parse_stat()?;
+            out.push(self.parse_stat()?);
         }
 
         if self.peek().is_some() {
@@ -220,7 +220,7 @@ impl Parser {
             ));
         }
 
-        Ok(last_expr)
+        Ok(out)
     }
 
     // Holy 5 layers of nesting(this one is for variables)
@@ -229,7 +229,7 @@ impl Parser {
             if self.tokens.get(self.pos + 1) == Some(&Token::Equal) {
                 self.next();
                 self.next();
-                let value = self.parse_expr()?.collapse();
+                let value = self.parse_stat()?.collapse();
                 self.variables.set_var(n, value.clone());
                 return Ok(value);
             }
@@ -341,11 +341,11 @@ impl VariableTable {
 }
 
 pub fn main() {
-    let statement = "y=5; x=y;  x + x + (2+2*2)".to_string();
+    let expr = "x=y=5; y=1; x + y + (2+2*2)".to_string();
 
-    let mut tokenizer = Tokenizer::new(statement.clone());
+    let mut tokenizer = Tokenizer::new(expr.clone());
     let tokens = tokenizer.tokenize();
-    println!("Statement: {}", statement);
+    println!("Expression: {}", expr);
     println!("Tokens: {:?}", tokens);
     let mut parser = Parser {
         tokens,
@@ -355,12 +355,15 @@ pub fn main() {
     let ast = parser.parse();
     println!("Tree: {:?}", ast);
 
-    if let Ok(expr) = ast {
-        let collapsed = expr.collapse();
-        println!("Collapsed: {:?}", collapsed);
-        let r = collapsed.eval(&parser.variables);
-        if let Ok(result) = r {
-            println!("={}", result)
+    if let Ok(exprs) = ast {
+        for expr in exprs {
+            println!("Expr: {:?}", expr);
+            let collapsed = expr.collapse();
+
+            let r = collapsed.eval(&parser.variables);
+            if let Ok(result) = r {
+                println!("={}", result)
+            }
         }
     }
 }
