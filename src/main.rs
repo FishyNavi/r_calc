@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    fmt::{Display, format},
-};
+use std::{collections::HashMap, fmt::Display};
 
 use crate::Expr::{Neg, Num};
 
@@ -17,12 +14,14 @@ enum Token {
     LParen,
     RParen,
     Variable(char),
+    Function(String),
     Equal,
     Semicolon,
+    Comma,
 }
 impl Display for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self)
+        write!(f, "{:?}", self) // :?
     }
 }
 #[derive(Debug, Clone)]
@@ -35,18 +34,20 @@ enum Expr {
     Min(Box<Expr>, Box<Expr>),
     Mul(Box<Expr>, Box<Expr>),
     Div(Box<Expr>, Box<Expr>),
+    FuncCall(String, Vec<Expr>),
 }
 impl Expr {
-    fn eval(&self, vars: &VariableTable) -> Result<f64, String> {
+    fn eval(&self, vars: &VariableTable, func: &FunctionTable) -> Result<f64, String> {
         match self {
             Expr::Num(n) => Ok(*n),
-            Expr::Var(v) => Ok(vars.get_var(v)?.0.eval(vars)?),
-            Expr::Neg(e) => Ok(-e.eval(vars)?),
-            Expr::Add(l, r) => Ok(l.eval(vars)? + r.eval(vars)?),
-            Expr::Min(l, r) => Ok(l.eval(vars)? - r.eval(vars)?),
-            Expr::Mul(l, r) => Ok(l.eval(vars)? * r.eval(vars)?),
-            Expr::Div(l, r) => Ok(l.eval(vars)? / r.eval(vars)?),
-            Expr::Pow(l, r) => Ok(f64::powf(l.eval(vars)?, r.eval(vars)?)),
+            Expr::Var(v) => Ok(vars.get_var(v)?.0.eval(vars, func)?),
+            Expr::Pow(l, r) => Ok(f64::powf(l.eval(vars, func)?, r.eval(vars, func)?)),
+            Expr::Neg(e) => Ok(-e.eval(vars, func)?),
+            Expr::Add(l, r) => Ok(l.eval(vars, func)? + r.eval(vars, func)?),
+            Expr::Min(l, r) => Ok(l.eval(vars, func)? - r.eval(vars, func)?),
+            Expr::Mul(l, r) => Ok(l.eval(vars, func)? * r.eval(vars, func)?),
+            Expr::Div(l, r) => Ok(l.eval(vars, func)? / r.eval(vars, func)?),
+            Expr::FuncCall(n, v) => Ok(func.get_func(n)?.eval(v, func)?),
         }
     }
     fn collapse(self) -> Self {
@@ -87,6 +88,7 @@ impl Expr {
                 (_, Expr::Num(0.0)) => Expr::Num(1.0),
                 (l, r) => Expr::Pow(Box::new(l), Box::new(r)),
             },
+            Expr::FuncCall(a, b) => Expr::FuncCall(a, b), // No simplifying for now
         }
     }
 }
@@ -159,12 +161,22 @@ impl Tokenizer {
                 'a'..'z' => {
                     if let Some(&c) = expr.peek() {
                         expr.next();
-                        if let Some(&next) = expr.peek() {
-                            if ('a'..'z').contains(&next) {
-                                continue;
-                            }
+                        let mut stack = vec![c];
+                        while let Some(&next) = expr.peek()
+                            && ('a'..'z').contains(&next)
+                        {
+                            stack.push(next);
+                            expr.next();
                         }
-                        tokens.push(Token::Variable(c));
+                        match (stack.len() > 1, expr.peek()) {
+                            (true | false, Some('(')) => {
+                                tokens.push(Token::Function(stack.into_iter().collect()));
+                            }
+                            (false, _) => {
+                                tokens.push(Token::Variable(c));
+                            }
+                            (_, _) => tokens.push(Token::BadInput(c.to_string())),
+                        }
                     }
                 }
                 '=' => {
@@ -173,6 +185,10 @@ impl Tokenizer {
                 }
                 ';' => {
                     tokens.push(Token::Semicolon);
+                    expr.next();
+                }
+                ',' => {
+                    tokens.push(Token::Comma);
                     expr.next();
                 }
 
@@ -191,6 +207,7 @@ struct Parser {
     tokens: Vec<Token>,
     pos: usize,
     variables: VariableTable,
+    functions: FunctionTable,
 }
 impl Parser {
     fn peek(&self) -> Option<&Token> {
@@ -225,15 +242,63 @@ impl Parser {
 
     // Holy 5 layers of nesting(this one is for variables)
     fn parse_stat(&mut self) -> Result<Expr, String> {
-        if let Some(Token::Variable(n)) = self.peek().cloned() {
-            if self.tokens.get(self.pos + 1) == Some(&Token::Equal) {
-                self.next();
-                self.next();
-                let value = self.parse_stat()?.collapse();
-                self.variables.set_var(n, value.clone());
-                return Ok(value);
-            }
+        if let Some(Token::Variable(n)) = self.peek().cloned()
+            && self.tokens.get(self.pos + 1) == Some(&Token::Equal)
+        {
+            self.pos += 2;
+            let value = self.parse_stat()?.collapse();
+            self.variables.set_var(n, value.clone());
+            return Ok(value);
         }
+
+        if let Some(Token::Function(name)) = self.peek().cloned()
+            && self.tokens.get(self.pos + 1) == Some(&Token::LParen)
+        {
+            self.pos += 2;
+
+            let mut args = vec![];
+            while let Some(t) = self.peek() {
+                if t == &Token::RParen {
+                    self.next();
+                    break;
+                }
+                if t == &Token::Comma {
+                    self.next();
+                    continue;
+                }
+                args.push(self.parse_expr()?);
+            }
+
+            let valid_var_names = args.iter().all(|a| matches!(a, Expr::Var(_)));
+
+            if let Some(t) = self.peek()
+                && t == &Token::Equal
+                && valid_var_names
+            {
+                self.next();
+                let body = self.parse_expr()?.collapse();
+
+                // aaaaaaa
+                let variables: Vec<char> = args
+                    .into_iter()
+                    .map(|arg| match arg {
+                        Expr::Var(v) => Ok(v),
+                        _ => {
+                            Err("Function definition parameters must be variable names".to_string())
+                        }
+                    })
+                    .collect::<Result<_, _>>()?;
+
+                let func = Function {
+                    variables,
+                    body: body.clone(),
+                };
+                self.functions.set_func(name, func, &self.variables)?;
+                return Ok(body);
+            }
+            return Ok(Expr::FuncCall(name, args));
+        }
+
         self.parse_expr()
     }
 
@@ -321,6 +386,63 @@ impl Parser {
     }
 }
 
+struct Function {
+    variables: Vec<char>,
+    body: Expr,
+}
+impl Function {
+    fn eval(&self, arguments: &Vec<Expr>, func: &FunctionTable) -> Result<f64, String> {
+        let mut vars = VariableTable(HashMap::new());
+        if self.variables.len() != arguments.len() {
+            return Err(format!(
+                "Error while evaluating a function: Provided {} arguments, while the function expected {} ",
+                arguments.len(),
+                self.variables.len()
+            ));
+        }
+        for (name, value) in self.variables.iter().zip(arguments.clone()) {
+            vars.set_var(*name, value);
+        }
+
+        // I think i might change it to vector in future in case i would want for a function to have multiple outputs, but it's not essential for current moment
+        let output = self.body.eval(&vars, func)?;
+
+        Ok(output)
+    }
+}
+struct FunctionTable(HashMap<String, Function>);
+impl FunctionTable {
+    fn set_func(
+        &mut self,
+        name: String,
+        func: Function,
+        vars: &VariableTable,
+    ) -> Result<(), String> {
+        if let Ok(c) = name.parse::<char>()
+            && vars.get_var(&c).is_ok()
+        {
+            return Err(
+                "Error while creating a function: A variable with such name already exists"
+                    .to_string(),
+            );
+        }
+        if let Some(f) = self.0.get_mut(&name) {
+            f.body = func.body;
+            f.variables = func.variables; // aaaaaaaaaa
+        } else {
+            self.0.insert(name, func);
+        }
+        Ok(())
+    }
+    fn get_func(&self, name: &String) -> Result<&Function, String> {
+        if let Some(func) = self.0.get(name) {
+            return Ok(func);
+        } else {
+            return Err(format!("No such function {}", name));
+        }
+    }
+}
+
 struct Variable(Expr);
 struct VariableTable(HashMap<char, Variable>);
 impl VariableTable {
@@ -341,7 +463,7 @@ impl VariableTable {
 }
 
 pub fn main() {
-    let expr = "x=y=5; y=1; x + y + (2+2*2)".to_string();
+    let expr = "f(a,b) = a+b; (2+2*2)".to_string();
 
     let mut tokenizer = Tokenizer::new(expr.clone());
     let tokens = tokenizer.tokenize();
@@ -351,6 +473,7 @@ pub fn main() {
         tokens,
         pos: 0,
         variables: VariableTable(HashMap::new()),
+        functions: FunctionTable(HashMap::new()),
     };
     let ast = parser.parse();
     println!("Tree: {:?}", ast);
@@ -360,10 +483,11 @@ pub fn main() {
             println!("Expr: {:?}", expr);
             let collapsed = expr.collapse();
 
-            let r = collapsed.eval(&parser.variables);
+            let r = collapsed.eval(&parser.variables, &parser.functions);
             if let Ok(result) = r {
                 println!("={}", result)
             }
+            println!("{:?}", &parser.functions.0.keys());
         }
     }
 }
