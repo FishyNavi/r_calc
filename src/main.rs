@@ -1,4 +1,9 @@
-use std::{collections::HashMap, fmt::Display, ops::Deref};
+use std::{
+    collections::HashMap,
+    fmt::{Display, format},
+};
+
+use crate::Expr::{Neg, Num};
 
 #[derive(Debug, PartialEq, Clone)]
 enum Token {
@@ -11,15 +16,19 @@ enum Token {
     Pow,
     LParen,
     RParen,
+    Variable(char),
+    Equal,
+    Semicolon,
 }
 impl Display for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self)
     }
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Expr {
     Num(f64),
+    Var(char),
     Neg(Box<Expr>),
     Pow(Box<Expr>, Box<Expr>),
     Add(Box<Expr>, Box<Expr>),
@@ -28,20 +37,22 @@ enum Expr {
     Div(Box<Expr>, Box<Expr>),
 }
 impl Expr {
-    fn eval(&self) -> Result<f64, String> {
+    fn eval(&self, vars: &VariableTable) -> Result<f64, String> {
         match self {
             Expr::Num(n) => Ok(*n),
-            Expr::Neg(e) => Ok(-e.eval()?),
-            Expr::Add(l, r) => Ok(l.eval()? + r.eval()?),
-            Expr::Min(l, r) => Ok(l.eval()? - r.eval()?),
-            Expr::Mul(l, r) => Ok(l.eval()? * r.eval()?),
-            Expr::Div(l, r) => Ok(l.eval()? / r.eval()?),
-            Expr::Pow(l, r) => Ok(f64::powf(l.eval()?, r.eval()?)),
+            Expr::Var(v) => Ok(vars.get_var(v)?.0.eval(vars)?),
+            Expr::Neg(e) => Ok(-e.eval(vars)?),
+            Expr::Add(l, r) => Ok(l.eval(vars)? + r.eval(vars)?),
+            Expr::Min(l, r) => Ok(l.eval(vars)? - r.eval(vars)?),
+            Expr::Mul(l, r) => Ok(l.eval(vars)? * r.eval(vars)?),
+            Expr::Div(l, r) => Ok(l.eval(vars)? / r.eval(vars)?),
+            Expr::Pow(l, r) => Ok(f64::powf(l.eval(vars)?, r.eval(vars)?)),
         }
     }
     fn collapse(self) -> Self {
         match self {
             Expr::Num(n) => Expr::Num(n),
+            Expr::Var(val) => Expr::Var(val), // No collapse
             Expr::Neg(inner) => match inner.collapse() {
                 Expr::Num(n) => Expr::Num(-n),
                 Expr::Neg(n) => *n,              // Double negation
@@ -49,27 +60,31 @@ impl Expr {
             },
             Expr::Add(l, r) => match (l.collapse(), r.collapse()) {
                 (Expr::Num(a), Expr::Num(b)) => Expr::Num(a + b),
-                (Expr::Num(_), e) | (e, Expr::Num(_)) => e,
+                (Expr::Num(0.0), e) | (e, Expr::Num(0.0)) => e,
                 (l, r) => Expr::Add(Box::new(l), Box::new(r)),
             },
             Expr::Min(l, r) => match (l.collapse(), r.collapse()) {
                 (Expr::Num(a), Expr::Num(b)) => Expr::Num(a - b),
-                (Expr::Num(_), e) | (e, Expr::Num(_)) => e,
+                (Expr::Num(0.0), e) => Neg(Box::new(e)),
+                (e, Expr::Num(0.0)) => e,
                 (l, r) => Expr::Min(Box::new(l), Box::new(r)),
             },
             Expr::Mul(l, r) => match (l.collapse(), r.collapse()) {
                 (Expr::Num(a), Expr::Num(b)) => Expr::Num(a * b),
-                (Expr::Num(_), e) | (e, Expr::Num(_)) => e,
+                (Expr::Num(0.0), _) | (_, Expr::Num(0.0)) => Num(0.0),
                 (l, r) => Expr::Mul(Box::new(l), Box::new(r)),
             },
+
+            // In this place, math was broken
             Expr::Div(l, r) => match (l.collapse(), r.collapse()) {
                 (Expr::Num(a), Expr::Num(b)) => Expr::Num(a / b),
-                (Expr::Num(_), e) | (e, Expr::Num(_)) => e,
+                (Expr::Num(0.0), _) => Expr::Num(0.0),
                 (l, r) => Expr::Div(Box::new(l), Box::new(r)),
             },
             Expr::Pow(l, r) => match (l.collapse(), r.collapse()) {
                 (Expr::Num(a), Expr::Num(b)) => Expr::Num(f64::powf(a, b)),
-                (Expr::Num(_), e) | (e, Expr::Num(_)) => e,
+                (Expr::Num(0.0), _) => Expr::Num(0.0),
+                (_, Expr::Num(0.0)) => Expr::Num(1.0),
                 (l, r) => Expr::Pow(Box::new(l), Box::new(r)),
             },
         }
@@ -141,7 +156,25 @@ impl Tokenizer {
                         tokens.push(Token::BadInput(stack));
                     }
                 }
-                'a'..'z' => if let Some(&c) = expr.peek() {},
+                'a'..'z' => {
+                    if let Some(&c) = expr.peek() {
+                        expr.next();
+                        if let Some(&next) = expr.peek() {
+                            if ('a'..'z').contains(&next) {
+                                continue;
+                            }
+                        }
+                        tokens.push(Token::Variable(c));
+                    }
+                }
+                '=' => {
+                    tokens.push(Token::Equal);
+                    expr.next();
+                }
+                ';' => {
+                    tokens.push(Token::Semicolon);
+                    expr.next();
+                }
 
                 _ => {
                     tokens.push(Token::BadInput(c.to_string()));
@@ -157,6 +190,7 @@ impl Tokenizer {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    variables: VariableTable,
 }
 impl Parser {
     fn peek(&self) -> Option<&Token> {
@@ -166,6 +200,41 @@ impl Parser {
         let t = self.tokens.get(self.pos).cloned();
         self.pos += 1;
         t
+    }
+
+    // The one to rule them all
+    fn parse(&mut self) -> Result<Expr, String> {
+        let mut last_expr = self.parse_stat()?;
+        while self.peek() == Some(&Token::Semicolon) {
+            self.next();
+            if self.peek().is_none() {
+                break;
+            }
+            last_expr = self.parse_stat()?;
+        }
+
+        if self.peek().is_some() {
+            return Err(format!(
+                "Unexpected end at position [{}](Did you forget to add ';')",
+                self.pos
+            ));
+        }
+
+        Ok(last_expr)
+    }
+
+    // Holy 5 layers of nesting(this one is for variables)
+    fn parse_stat(&mut self) -> Result<Expr, String> {
+        if let Some(Token::Variable(n)) = self.peek().cloned() {
+            if self.tokens.get(self.pos + 1) == Some(&Token::Equal) {
+                self.next();
+                self.next();
+                let value = self.parse_expr()?.collapse();
+                self.variables.set_var(n, value.clone());
+                return Ok(value);
+            }
+        }
+        self.parse_expr()
     }
 
     // Addition and subtraction
@@ -191,7 +260,7 @@ impl Parser {
 
     // Multiplication and division
     fn parse_term(&mut self) -> Result<Expr, String> {
-        let mut left = self.parse_fact()?;
+        let mut left = self.parse_power()?; // ....
         while let Some(op) = self.peek() {
             match op {
                 Token::Multiply => {
@@ -225,6 +294,7 @@ impl Parser {
     // Factors
     fn parse_fact(&mut self) -> Result<Expr, String> {
         match self.next() {
+            Some(Token::Variable(n)) => Ok(Expr::Var(n)), // Box::new(self.variables.get_var(&n)?.0.clone()
             Some(Token::Number(n)) => Ok(Expr::Num(n)),
             Some(Token::Minus) => {
                 let inner = self.parse_fact()?;
@@ -250,38 +320,47 @@ impl Parser {
         }
     }
 }
-pub fn main() {
-    let mut tokenizer = Tokenizer::new("1+-1(1+1)".to_string());
-    let tokens = tokenizer.tokenize();
-    println!("Tokens: {:?}", tokens);
-    let mut parser = Parser { tokens, pos: 0 };
-    let ast = parser.parse_expr();
-    println!("Tree: {:?}", ast);
 
-    if let Ok(expr) = ast {
-        let collapsed = expr.collapse();
-        println!("Collapsed: {:?}", collapsed);
-        let r = collapsed.eval();
-        if let Ok(result) = r {
-            println!("={}", result)
-        }
-    }
-}
-struct Variable(f64);
-struct VariableTable(HashMap<String, Variable>);
+struct Variable(Expr);
+struct VariableTable(HashMap<char, Variable>);
 impl VariableTable {
-    fn set_var(&mut self, name: String, value: f64) {
+    fn set_var(&mut self, name: char, value: Expr) {
         if let Some(var) = self.0.get_mut(&name) {
             var.0 = value;
         } else {
             self.0.insert(name, Variable(value));
         }
     }
-    fn get_var(&self, name: &String) -> Result<&Variable, String> {
+    fn get_var(&self, name: &char) -> Result<&Variable, String> {
         if let Some(var) = self.0.get(name) {
             return Ok(var);
         } else {
-            return Err("No such variable".to_string());
+            return Err(format!("No such variable {}", name));
+        }
+    }
+}
+
+pub fn main() {
+    let statement = "y=5; x=y;  x + x + (2+2*2)".to_string();
+
+    let mut tokenizer = Tokenizer::new(statement.clone());
+    let tokens = tokenizer.tokenize();
+    println!("Statement: {}", statement);
+    println!("Tokens: {:?}", tokens);
+    let mut parser = Parser {
+        tokens,
+        pos: 0,
+        variables: VariableTable(HashMap::new()),
+    };
+    let ast = parser.parse();
+    println!("Tree: {:?}", ast);
+
+    if let Ok(expr) = ast {
+        let collapsed = expr.collapse();
+        println!("Collapsed: {:?}", collapsed);
+        let r = collapsed.eval(&parser.variables);
+        if let Ok(result) = r {
+            println!("={}", result)
         }
     }
 }
