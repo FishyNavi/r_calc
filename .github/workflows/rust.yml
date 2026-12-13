@@ -1,0 +1,40 @@
+name: Build Linux Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  BIN_NAME: r_calc
+  TXT_FILES: "11_detect.txt basic_helpers.txt bool_logic.txt digits.txt input.txt recursion.txt"
+
+jobs:
+  package-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Create tar.gz archive with binary and txt files
+        run: |
+          rm -rf staging dist
+          mkdir -p staging dist
+          cp "target/release/${BIN_NAME}" staging/
+          cp ${TXT_FILES} staging/
+          tar -czf "dist/${BIN_NAME}-linux-x64.tar.gz" -C staging .
+
+      - name: Upload archive artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.BIN_NAME }}-linux-x64
+          path: dist/*.tar.gz
+          if-no-files-found: error
