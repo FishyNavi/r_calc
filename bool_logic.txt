@@ -1,0 +1,4 @@
+bool(x) = x != 0;
+xor(a,b) = (a | b) & !(a & b);
+imp(a,b) = !a | b;
+maj(a,b,c) = (a & b) | (a & c) | (b & c);

@@ -1,0 +1,6 @@
+d(x,k) = mod(floor(x / 10^k), 10);
+r(s,x,k) = if(k < 0, s, r(t(s, d(x,k)), x, k-1));
+run(x,n) = o(r(0, x, n-1));
+
+t(s,i) = if(i == 1, if(s < 2, s + 1, 2), 0);
+o(s) = s == 2;

@@ -1,0 +1,5 @@
+abs(x) = if(x < 0, -x, x);
+max(a,b) = if(a > b, a, b);
+min(a,b) = if(a < b, a, b);
+sign(x) = if(x > 0, 1, if(x < 0, -1, 0));
+clamp(x,l,h) = max(l, min(x, h));

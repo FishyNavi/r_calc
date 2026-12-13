@@ -1,4 +1,4 @@
-use std::{collections::HashMap, fmt::Display};
+use std::{collections::HashMap, env, fmt::Display, fs};
 
 #[derive(Debug, PartialEq, Clone)]
 enum Token {
@@ -837,11 +837,21 @@ fn highlight(src: &str) -> String {
     }
     out.trim_end().to_string()
 }
-pub fn main() {
-    const PRELUDE: &str = "d(a)=if(a==0|a==2,67,a);";
-    let input: &str = "a=1; b=a; a=5; b ";
 
-    let expr = format!("{}{}", PRELUDE, input);
+fn main() {
+    let mut args = env::args().skip(1);
+    let input_path = args.next().unwrap_or_else(|| "input.txt".into());
+    let prelude_path = args.next().unwrap_or_else(|| "prelude.txt".into());
+
+    let prelude = fs::read_to_string(&prelude_path).unwrap_or_default();
+    let input = fs::read_to_string(&input_path).unwrap_or_default();
+
+    if input.trim().is_empty() {
+        println!("Nothing to evaluate.");
+        return;
+    }
+
+    let expr = format!("{}{}", prelude, input);
     let mut tokenizer = Tokenizer::new(expr.clone());
     let tokens = tokenizer.tokenize();
     println!("Expression: {}", highlight(&expr));
