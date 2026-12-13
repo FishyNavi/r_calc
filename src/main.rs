@@ -1,6 +1,6 @@
 use std::{collections::HashMap, fmt::Display};
 
-use crate::Expr::{Neg, Num};
+use crate::Expr::Num;
 
 #[derive(Debug, PartialEq, Clone)]
 enum Token {
@@ -18,11 +18,29 @@ enum Token {
     Equal,
     Semicolon,
     Comma,
+    EqEq,
+    NotEq,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    And,
+    Or,
+    Not,
 }
 impl Display for Token {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:?}", self) // :?
     }
+}
+#[derive(Debug, Clone)]
+enum CmpOp {
+    EqEq,
+    NotEq,
+    Lt,
+    Gt,
+    Le,
+    Ge,
 }
 #[derive(Debug, Clone)]
 enum Expr {
@@ -35,19 +53,104 @@ enum Expr {
     Mul(Box<Expr>, Box<Expr>),
     Div(Box<Expr>, Box<Expr>),
     FuncCall(String, Vec<Expr>),
+    NoOp,
+
+    Cmp(CmpOp, Box<Expr>, Box<Expr>),
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+    Not(Box<Expr>),
 }
+fn b(x: bool) -> f64 {
+    if x { 1.0 } else { 0.0 } // Logical 0 and 1
+}
+fn check(x: f64) -> Result<f64, String> {
+    if x.is_nan() {
+        Err("Result is not a number".to_string())
+    } else if x.is_infinite() {
+        Err("Result is infinite".to_string())
+    } else {
+        Ok(x)
+    }
+}
+fn div(a: f64, b: f64) -> Result<f64, String> {
+    if b == 0.0 {
+        return Err("Division by zero".to_string());
+    }
+    check(a / b)
+}
+fn pow(a: f64, b: f64) -> Result<f64, String> {
+    if a == 0.0 && b < 0.0 {
+        return Err("Zero to negative power".to_string());
+    }
+    if a < 0.0 && b.fract() != 0.0 {
+        return Err("Negative base with fractional exponent".to_string());
+    }
+    check(a.powf(b))
+}
+
 impl Expr {
-    fn eval(&self, vars: &VariableTable, func: &FunctionTable) -> Result<f64, String> {
+    fn eval(
+        &self,
+        vars: &VariableTable,
+        func: &FunctionTable,
+        depth: usize,
+    ) -> Result<f64, String> {
+        let depth = depth + 1;
+        if depth >= 1000 {
+            return Err("Max recursion depth reached".to_string());
+        }
         match self {
             Expr::Num(n) => Ok(*n),
-            Expr::Var(v) => Ok(vars.get_var(v)?.0.eval(vars, func)?),
-            Expr::Pow(l, r) => Ok(f64::powf(l.eval(vars, func)?, r.eval(vars, func)?)),
-            Expr::Neg(e) => Ok(-e.eval(vars, func)?),
-            Expr::Add(l, r) => Ok(l.eval(vars, func)? + r.eval(vars, func)?),
-            Expr::Min(l, r) => Ok(l.eval(vars, func)? - r.eval(vars, func)?),
-            Expr::Mul(l, r) => Ok(l.eval(vars, func)? * r.eval(vars, func)?),
-            Expr::Div(l, r) => Ok(l.eval(vars, func)? / r.eval(vars, func)?),
-            Expr::FuncCall(n, v) => Ok(func.get_func(n)?.eval(v, func)?),
+            Expr::Var(v) => Ok(vars.get_var(v)?.0.eval(vars, func, depth)?),
+            Expr::Pow(l, r) => pow(l.eval(vars, func, depth)?, r.eval(vars, func, depth)?),
+            Expr::Neg(e) => check(-e.eval(vars, func, depth)?),
+            Expr::Add(l, r) => check(l.eval(vars, func, depth)? + r.eval(vars, func, depth)?),
+            Expr::Min(l, r) => check(l.eval(vars, func, depth)? - r.eval(vars, func, depth)?),
+            Expr::Mul(l, r) => check(l.eval(vars, func, depth)? * r.eval(vars, func, depth)?),
+            Expr::Div(l, r) => div(l.eval(vars, func, depth)?, r.eval(vars, func, depth)?),
+
+            Expr::Cmp(op, l, r) => {
+                let (a, c) = (l.eval(vars, func, depth)?, r.eval(vars, func, depth)?);
+                Ok(b(match op {
+                    CmpOp::EqEq => a == c,
+                    CmpOp::NotEq => a != c,
+                    CmpOp::Lt => a < c,
+                    CmpOp::Gt => a > c,
+                    CmpOp::Le => a <= c,
+                    CmpOp::Ge => a >= c,
+                }))
+            }
+
+            Expr::And(l, r) => Ok(b(
+                l.eval(vars, func, depth)? != 0.0 && r.eval(vars, func, depth)? != 0.0
+            )),
+            Expr::Or(l, r) => Ok(b(
+                l.eval(vars, func, depth)? != 0.0 || r.eval(vars, func, depth)? != 0.0
+            )),
+            Expr::Not(e) => Ok(b(e.eval(vars, func, depth)? == 0.0)),
+
+            Expr::FuncCall(n, v) => match (n.as_str(), v.as_slice()) {
+                ("if", [c, t, e]) => {
+                    if c.eval(vars, func, depth)? != 0.0 {
+                        t.eval(vars, func, depth)
+                    } else {
+                        e.eval(vars, func, depth)
+                    }
+                }
+                ("floor", [x]) => Ok(x.eval(vars, func, depth)?.floor()),
+                ("mod", [x, y]) => {
+                    let (x, y) = (x.eval(vars, func, depth)?, y.eval(vars, func, depth)?);
+                    if y == 0.0 {
+                        Err("Modulo by zero".to_string())
+                    } else {
+                        Ok(x.rem_euclid(y))
+                    }
+                }
+                ("if" | "floor" | "mod", _) => Err(format!("Wrong number of arguments for {}", n)),
+
+                _ => Ok(func.get_func(n)?.eval(v, func, vars, depth)?),
+            },
+            Expr::NoOp => Ok(f64::NAN),
         }
     }
     fn collapse(self) -> Self {
@@ -60,35 +163,71 @@ impl Expr {
                 opt => Expr::Neg(Box::new(opt)), // Can't collapse(for future)
             },
             Expr::Add(l, r) => match (l.collapse(), r.collapse()) {
-                (Expr::Num(a), Expr::Num(b)) => Expr::Num(a + b),
-                (Expr::Num(0.0), e) | (e, Expr::Num(0.0)) => e,
+                (Expr::Num(a), Expr::Num(b)) => match check(a + b) {
+                    Ok(v) => Expr::Num(v),
+                    Err(_) => Expr::Add(Box::new(Expr::Num(a)), Box::new(Expr::Num(b))),
+                },
                 (l, r) => Expr::Add(Box::new(l), Box::new(r)),
             },
             Expr::Min(l, r) => match (l.collapse(), r.collapse()) {
-                (Expr::Num(a), Expr::Num(b)) => Expr::Num(a - b),
-                (Expr::Num(0.0), e) => Neg(Box::new(e)),
+                (Expr::Num(a), Expr::Num(b)) => match check(a - b) {
+                    Ok(v) => Expr::Num(v),
+                    Err(_) => Expr::Min(Box::new(Expr::Num(a)), Box::new(Expr::Num(b))),
+                },
+                (Expr::Num(0.0), e) => Expr::Neg(Box::new(e)),
                 (e, Expr::Num(0.0)) => e,
                 (l, r) => Expr::Min(Box::new(l), Box::new(r)),
             },
             Expr::Mul(l, r) => match (l.collapse(), r.collapse()) {
-                (Expr::Num(a), Expr::Num(b)) => Expr::Num(a * b),
-                (Expr::Num(0.0), _) | (_, Expr::Num(0.0)) => Num(0.0),
+                (Expr::Num(a), Expr::Num(b)) => match check(a * b) {
+                    Ok(v) => Expr::Num(v),
+                    Err(_) => Expr::Mul(Box::new(Expr::Num(a)), Box::new(Expr::Num(b))),
+                },
                 (l, r) => Expr::Mul(Box::new(l), Box::new(r)),
             },
 
-            // In this place, math was broken
+            // In this place, math was broken. Twice
             Expr::Div(l, r) => match (l.collapse(), r.collapse()) {
-                (Expr::Num(a), Expr::Num(b)) => Expr::Num(a / b),
-                (Expr::Num(0.0), _) => Expr::Num(0.0),
+                (Expr::Num(a), Expr::Num(b)) => match div(a, b) {
+                    Ok(v) => Expr::Num(v),
+                    Err(_) => Expr::Div(Box::new(Expr::Num(a)), Box::new(Expr::Num(b))),
+                },
                 (l, r) => Expr::Div(Box::new(l), Box::new(r)),
             },
             Expr::Pow(l, r) => match (l.collapse(), r.collapse()) {
-                (Expr::Num(a), Expr::Num(b)) => Expr::Num(f64::powf(a, b)),
-                (Expr::Num(0.0), _) => Expr::Num(0.0),
-                (_, Expr::Num(0.0)) => Expr::Num(1.0),
+                (Expr::Num(a), Expr::Num(b)) => match pow(a, b) {
+                    Ok(v) => Expr::Num(v),
+                    Err(_) => Expr::Pow(Box::new(Expr::Num(a)), Box::new(Expr::Num(b))),
+                },
                 (l, r) => Expr::Pow(Box::new(l), Box::new(r)),
             },
+            Expr::Not(e) => match e.collapse() {
+                Expr::Num(n) => Expr::Num(b(n == 0.0)),
+                Expr::Not(inner) => *inner,
+                e => Expr::Not(Box::new(e)),
+            },
+            Expr::And(l, r) => match (l.collapse(), r.collapse()) {
+                (Expr::Num(a), Expr::Num(c)) => Expr::Num(b(a != 0.0 && c != 0.0)),
+                (l, r) => Expr::And(Box::new(l), Box::new(r)),
+            },
+            Expr::Or(l, r) => match (l.collapse(), r.collapse()) {
+                (Expr::Num(a), Expr::Num(c)) => Expr::Num(b(a != 0.0 || c != 0.)),
+                (l, r) => Expr::Or(Box::new(l), Box::new(r)),
+            },
+            Expr::Cmp(op, l, r) => match (l.collapse(), r.collapse()) {
+                (Expr::Num(a), Expr::Num(c)) => Num(b(match op {
+                    CmpOp::EqEq => a == c,
+                    CmpOp::NotEq => a != c,
+                    CmpOp::Lt => a < c,
+                    CmpOp::Gt => a > c,
+                    CmpOp::Le => a <= c,
+                    CmpOp::Ge => a >= c,
+                })),
+                (l, r) => Expr::Cmp(op, Box::new(l), Box::new(r)),
+            },
+
             Expr::FuncCall(a, b) => Expr::FuncCall(a, b), // No simplifying for now
+            Expr::NoOp => Expr::NoOp,
         }
     }
 }
@@ -103,10 +242,11 @@ impl Tokenizer {
         let mut expr = self.0.chars().peekable();
 
         while let Some(&c) = expr.peek() {
+            if c.is_whitespace() {
+                expr.next();
+                continue;
+            }
             match c {
-                ' ' => {
-                    expr.next();
-                }
                 '+' => {
                     tokens.push(Token::Plus);
                     expr.next();
@@ -158,18 +298,18 @@ impl Tokenizer {
                         tokens.push(Token::BadInput(stack));
                     }
                 }
-                'a'..'z' => {
+                'a'..='z' => {
                     if let Some(&c) = expr.peek() {
                         expr.next();
                         let mut stack = vec![c];
                         while let Some(&next) = expr.peek()
-                            && ('a'..'z').contains(&next)
+                            && ('a'..='z').contains(&next)
                         {
                             stack.push(next);
                             expr.next();
                         }
                         match (stack.len() > 1, expr.peek()) {
-                            (true | false, Some('(')) => {
+                            (_, Some('(')) => {
                                 tokens.push(Token::Function(stack.into_iter().collect()));
                             }
                             (false, _) => {
@@ -180,8 +320,13 @@ impl Tokenizer {
                     }
                 }
                 '=' => {
-                    tokens.push(Token::Equal);
                     expr.next();
+                    if expr.peek() == Some(&'=') {
+                        expr.next();
+                        tokens.push(Token::EqEq);
+                    } else {
+                        tokens.push(Token::Equal);
+                    }
                 }
                 ';' => {
                     tokens.push(Token::Semicolon);
@@ -189,6 +334,42 @@ impl Tokenizer {
                 }
                 ',' => {
                     tokens.push(Token::Comma);
+                    expr.next();
+                }
+
+                '!' => {
+                    expr.next();
+                    if expr.peek() == Some(&'=') {
+                        expr.next();
+                        tokens.push(Token::NotEq);
+                    } else {
+                        tokens.push(Token::Not);
+                    }
+                }
+                '<' => {
+                    expr.next();
+                    if expr.peek() == Some(&'=') {
+                        expr.next();
+                        tokens.push(Token::Le);
+                    } else {
+                        tokens.push(Token::Lt);
+                    }
+                }
+                '>' => {
+                    expr.next();
+                    if expr.peek() == Some(&'=') {
+                        expr.next();
+                        tokens.push(Token::Ge);
+                    } else {
+                        tokens.push(Token::Gt);
+                    }
+                }
+                '&' => {
+                    tokens.push(Token::And);
+                    expr.next();
+                }
+                '|' => {
+                    tokens.push(Token::Or);
                     expr.next();
                 }
 
@@ -254,6 +435,7 @@ impl Parser {
         if let Some(Token::Function(name)) = self.peek().cloned()
             && self.tokens.get(self.pos + 1) == Some(&Token::LParen)
         {
+            let pos = self.pos;
             self.pos += 2;
 
             let mut args = vec![];
@@ -266,7 +448,7 @@ impl Parser {
                     self.next();
                     continue;
                 }
-                args.push(self.parse_expr()?);
+                args.push(self.parse_or()?);
             }
 
             let valid_var_names = args.iter().all(|a| matches!(a, Expr::Var(_)));
@@ -276,7 +458,7 @@ impl Parser {
                 && valid_var_names
             {
                 self.next();
-                let body = self.parse_expr()?.collapse();
+                let body = self.parse_or()?.collapse();
 
                 // aaaaaaa
                 let variables: Vec<char> = args
@@ -294,12 +476,54 @@ impl Parser {
                     body: body.clone(),
                 };
                 self.functions.set_func(name, func, &self.variables)?;
-                return Ok(body);
+                return Ok(Expr::NoOp);
             }
-            return Ok(Expr::FuncCall(name, args));
+
+            // Rewind back if it's not a definition
+            self.pos = pos;
         }
 
-        self.parse_expr()
+        self.parse_or()
+    }
+
+    fn parse_or(&mut self) -> Result<Expr, String> {
+        let mut left = self.parse_and()?;
+        while self.peek() == Some(&Token::Or) {
+            self.next();
+            left = Expr::Or(Box::new(left), Box::new(self.parse_and()?))
+        }
+        Ok(left)
+    }
+    fn parse_and(&mut self) -> Result<Expr, String> {
+        let mut left = self.parse_not()?;
+        while self.peek() == Some(&Token::And) {
+            self.next();
+            left = Expr::And(Box::new(left), Box::new(self.parse_not()?))
+        }
+        Ok(left)
+    }
+    fn parse_not(&mut self) -> Result<Expr, String> {
+        if self.peek() == Some(&Token::Not) {
+            self.next();
+            return Ok(Expr::Not(Box::new(self.parse_not()?)));
+        }
+        self.parse_cmp()
+    }
+    fn parse_cmp(&mut self) -> Result<Expr, String> {
+        let left = self.parse_expr()?;
+        let op = match self.peek() {
+            Some(Token::EqEq) => CmpOp::EqEq,
+            Some(Token::NotEq) => CmpOp::NotEq,
+            Some(Token::Lt) => CmpOp::Lt,
+            Some(Token::Gt) => CmpOp::Gt,
+            Some(Token::Le) => CmpOp::Le,
+            Some(Token::Ge) => CmpOp::Ge,
+            _ => return Ok(left),
+        };
+        self.next();
+        let right = self.parse_expr()?;
+        // Return a cmp expression if there's an op
+        Ok(Expr::Cmp(op, Box::new(left), Box::new(right)))
     }
 
     // Addition and subtraction
@@ -347,6 +571,11 @@ impl Parser {
 
     // Powers
     fn parse_power(&mut self) -> Result<Expr, String> {
+        if let Some(Token::Minus) = self.peek() {
+            self.next();
+            return Ok(Expr::Neg(Box::new(self.parse_power()?)));
+        }
+
         let base = self.parse_fact()?;
         if let Some(Token::Pow) = self.peek() {
             self.next();
@@ -360,14 +589,29 @@ impl Parser {
     fn parse_fact(&mut self) -> Result<Expr, String> {
         match self.next() {
             Some(Token::Variable(n)) => Ok(Expr::Var(n)), // Box::new(self.variables.get_var(&n)?.0.clone()
-            Some(Token::Number(n)) => Ok(Expr::Num(n)),
-            Some(Token::Minus) => {
-                let inner = self.parse_fact()?;
-                Ok(Expr::Neg(Box::new(inner)))
+            Some(Token::Function(name)) => {
+                if self.next() != Some(Token::LParen) {
+                    return Err(format!("Expected '(' after function {}", name));
+                }
+                let mut args = Vec::new();
+                while let Some(t) = self.peek() {
+                    if t == &Token::RParen {
+                        self.next();
+                        break;
+                    }
+                    if t == &Token::Comma {
+                        self.next();
+                        continue;
+                    }
+                    args.push(self.parse_or()?);
+                }
+                Ok(Expr::FuncCall(name, args))
             }
+            Some(Token::Number(n)) => Ok(Expr::Num(n)),
+
             Some(Token::Plus) => self.parse_fact(), // Skip
             Some(Token::LParen) => {
-                let expr = self.parse_expr()?;
+                let expr = self.parse_or()?;
                 match self.next() {
                     Some(Token::RParen) => Ok(expr),
                     _ => Err("Expected ')'".to_string()),
@@ -391,8 +635,14 @@ struct Function {
     body: Expr,
 }
 impl Function {
-    fn eval(&self, arguments: &Vec<Expr>, func: &FunctionTable) -> Result<f64, String> {
-        let mut vars = VariableTable(HashMap::new());
+    fn eval(
+        &self,
+        arguments: &Vec<Expr>,
+        func: &FunctionTable,
+        global_vars: &VariableTable,
+        depth: usize,
+    ) -> Result<f64, String> {
+        let mut vars = global_vars.clone();
         if self.variables.len() != arguments.len() {
             return Err(format!(
                 "Error while evaluating a function: Provided {} arguments, while the function expected {} ",
@@ -400,12 +650,14 @@ impl Function {
                 self.variables.len()
             ));
         }
+
         for (name, value) in self.variables.iter().zip(arguments.clone()) {
-            vars.set_var(*name, value);
+            let val = value.eval(global_vars, func, depth)?;
+            vars.set_var(*name, Expr::Num(val));
         }
 
         // I think i might change it to vector in future in case i would want for a function to have multiple outputs, but it's not essential for current moment
-        let output = self.body.eval(&vars, func)?;
+        let output = self.body.eval(&vars, func, depth)?;
 
         Ok(output)
     }
@@ -418,6 +670,9 @@ impl FunctionTable {
         func: Function,
         vars: &VariableTable,
     ) -> Result<(), String> {
+        if matches!(name.as_str(), "if" | "floor" | "mod") {
+            return Err("A builtin with such name already exists".to_string());
+        }
         if let Ok(c) = name.parse::<char>()
             && vars.get_var(&c).is_ok()
         {
@@ -442,8 +697,9 @@ impl FunctionTable {
         }
     }
 }
-
+#[derive(Clone)]
 struct Variable(Expr);
+#[derive(Clone)]
 struct VariableTable(HashMap<char, Variable>);
 impl VariableTable {
     fn set_var(&mut self, name: char, value: Expr) {
@@ -463,8 +719,10 @@ impl VariableTable {
 }
 
 pub fn main() {
-    let expr = "f(a,b) = a+b; (2+2*2)".to_string();
+    const PRELUDE: &str = "d(a)=if(a==0|a==2,67,a);";
+    let input: &str = "d(0); d(1); d(2)";
 
+    let expr = format!("{}{}", PRELUDE, input);
     let mut tokenizer = Tokenizer::new(expr.clone());
     let tokens = tokenizer.tokenize();
     println!("Expression: {}", expr);
@@ -482,12 +740,13 @@ pub fn main() {
         for expr in exprs {
             println!("Expr: {:?}", expr);
             let collapsed = expr.collapse();
-
-            let r = collapsed.eval(&parser.variables, &parser.functions);
-            if let Ok(result) = r {
-                println!("={}", result)
+            if matches!(collapsed, Expr::NoOp) {
+                continue;
             }
-            println!("{:?}", &parser.functions.0.keys());
+            match collapsed.eval(&parser.variables, &parser.functions, 0) {
+                Ok(v) => println!("={}", v),
+                Err(e) => println!("Error: {}", e),
+            }
         }
     }
 }
