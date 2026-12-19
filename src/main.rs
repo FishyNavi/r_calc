@@ -1,4 +1,4 @@
-use std::{collections::HashMap, env, fmt::Display, fs};
+use std::{collections::HashMap, env, fmt::Display, fs, time::Instant};
 
 #[derive(Debug, PartialEq, Clone)]
 enum Token {
@@ -25,6 +25,7 @@ enum Token {
     And,
     Or,
     Not,
+    Mode(Modes),
 }
 
 impl Display for Token {
@@ -148,23 +149,25 @@ impl Expr {
         vars: &VariableTable,
         func: &FunctionTable,
         depth: usize,
+        trace: &mut Vec<String>,
     ) -> Result<f64, String> {
         let depth = depth + 1;
         if depth >= 1000 {
             return Err("Max recursion depth reached".to_string());
         }
+        let mut evl = |expr: &Expr| -> Result<f64, String> { expr.eval(vars, func, depth, trace) };
         match self {
             Expr::Num(n) => Ok(*n),
-            Expr::Var(v) => vars.get_var(v)?.0.eval(vars, func, depth),
-            Expr::Pow(l, r) => pow(l.eval(vars, func, depth)?, r.eval(vars, func, depth)?),
-            Expr::Neg(e) => check(-e.eval(vars, func, depth)?),
-            Expr::Add(l, r) => check(l.eval(vars, func, depth)? + r.eval(vars, func, depth)?),
-            Expr::Min(l, r) => check(l.eval(vars, func, depth)? - r.eval(vars, func, depth)?),
-            Expr::Mul(l, r) => check(l.eval(vars, func, depth)? * r.eval(vars, func, depth)?),
-            Expr::Div(l, r) => div(l.eval(vars, func, depth)?, r.eval(vars, func, depth)?),
+            Expr::Var(v) => vars.get_var(v)?.0.eval(vars, func, depth, trace),
+            Expr::Pow(l, r) => pow(evl(l)?, evl(r)?),
+            Expr::Neg(e) => check(-evl(e)?),
+            Expr::Add(l, r) => check(evl(l)? + evl(r)?),
+            Expr::Min(l, r) => check(evl(l)? - evl(r)?),
+            Expr::Mul(l, r) => check(evl(l)? * evl(r)?),
+            Expr::Div(l, r) => div(evl(l)?, evl(r)?),
 
             Expr::Cmp(op, l, r) => {
-                let (a, c) = (l.eval(vars, func, depth)?, r.eval(vars, func, depth)?);
+                let (a, c) = (evl(l)?, evl(r)?);
                 Ok(truth(match op {
                     CmpOp::EqEq => a == c,
                     CmpOp::NotEq => a != c,
@@ -174,25 +177,21 @@ impl Expr {
                     CmpOp::Ge => a >= c,
                 }))
             }
-            Expr::And(l, r) => Ok(truth(
-                l.eval(vars, func, depth)? != 0.0 && r.eval(vars, func, depth)? != 0.0,
-            )),
-            Expr::Or(l, r) => Ok(truth(
-                l.eval(vars, func, depth)? != 0.0 || r.eval(vars, func, depth)? != 0.0,
-            )),
-            Expr::Not(e) => Ok(truth(e.eval(vars, func, depth)? == 0.0)),
+            Expr::And(l, r) => Ok(truth(evl(l)? != 0.0 && evl(r)? != 0.0)),
+            Expr::Or(l, r) => Ok(truth(evl(l)? != 0.0 || evl(r)? != 0.0)),
+            Expr::Not(e) => Ok(truth(evl(e)? == 0.0)),
 
             Expr::FuncCall(n, v) => match (n.as_str(), v.as_slice()) {
                 ("if", [c, t, e]) => {
-                    if c.eval(vars, func, depth)? != 0.0 {
-                        t.eval(vars, func, depth)
+                    if evl(c)? != 0.0 {
+                        evl(t)
                     } else {
-                        e.eval(vars, func, depth)
+                        evl(e)
                     }
                 }
-                ("floor", [x]) => Ok(x.eval(vars, func, depth)?.floor()),
+                ("floor", [x]) => Ok(evl(x)?.floor()),
                 ("mod", [x, y]) => {
-                    let (x, y) = (x.eval(vars, func, depth)?, y.eval(vars, func, depth)?);
+                    let (x, y) = (evl(x)?, evl(y)?);
                     if y == 0.0 {
                         Err("Modulo by zero".to_string())
                     } else {
@@ -202,7 +201,7 @@ impl Expr {
                 (name, _) if BUILTINS.contains(&name) => {
                     Err(format!("Wrong number of arguments for {}", name))
                 }
-                _ => func.get_func(n)?.eval(v, func, vars, depth),
+                _ => func.get_func(n)?.eval(v, func, vars, depth, trace),
             },
 
             Expr::Assign(..) => Err("Assignment is only allowed at statement level".to_string()),
@@ -364,17 +363,49 @@ impl Tokenizer {
                             stack.push(next);
                             expr.next();
                         }
+                        let name: String = stack.iter().collect();
+
+                        // If it's defining mode then we can try to handle it before everything else
+                        if name.eq_ignore_ascii_case("mode") {
+                            while expr.peek() == Some(&':') {
+                                expr.next();
+                            }
+                            let mut arg = String::new();
+                            while let Some(&next) = expr.peek()
+                                && ('a'..='z').contains(&next)
+                            {
+                                arg.push(next);
+                                expr.next();
+                            }
+                            match (arg.to_lowercase().as_str(), expr.peek()) {
+                                ("full", Some(';')) => {
+                                    expr.next();
+                                    tokens.push(Token::Mode(Modes::Full));
+                                }
+                                ("math", Some(';')) => {
+                                    expr.next();
+                                    tokens.push(Token::Mode(Modes::Math));
+                                }
+                                ("logic", Some(';')) => {
+                                    expr.next();
+                                    tokens.push(Token::Mode(Modes::Logic));
+                                }
+                                ("stat", Some(';')) => {
+                                    expr.next();
+                                    tokens.push(Token::Mode(Modes::Stat));
+                                }
+                                _ => tokens.push(Token::BadInput(format!("mode {arg}"))),
+                            }
+                            continue;
+                        }
                         match (stack.len() > 1, expr.peek()) {
-                            (_, Some('(')) => {
-                                tokens.push(Token::Function(stack.into_iter().collect()));
-                            }
-                            (false, _) => {
-                                tokens.push(Token::Variable(c));
-                            }
-                            (_, _) => tokens.push(Token::BadInput(c.to_string())),
+                            (_, Some('(')) => tokens.push(Token::Function(name)),
+                            (false, _) => tokens.push(Token::Variable(c)),
+                            _ => tokens.push(Token::BadInput(name)),
                         }
                     }
                 }
+
                 '=' => {
                     expr.next();
                     if expr.peek() == Some(&'=') {
@@ -445,6 +476,7 @@ struct Parser {
     pos: usize,
     variables: VariableTable,
     functions: FunctionTable,
+    mode: Modes,
 }
 impl Parser {
     fn peek(&self) -> Option<&Token> {
@@ -504,7 +536,7 @@ impl Parser {
                     self.next();
                     continue;
                 }
-                args.push(self.parse_or()?);
+                args.push(self.decide_what_parse_function_to_call_and_call_it()?);
             }
 
             let valid_var_names = args.iter().all(|a| matches!(a, Expr::Var(_)));
@@ -641,6 +673,14 @@ impl Parser {
         Ok(base)
     }
 
+    fn decide_what_parse_function_to_call_and_call_it(&mut self) -> Result<Expr, String> {
+        return if matches!(self.mode, Modes::Full | Modes::Logic) {
+            self.parse_or()
+        } else {
+            self.parse_expr()
+        };
+    }
+
     // Factors
     fn parse_fact(&mut self) -> Result<Expr, String> {
         match self.next() {
@@ -659,7 +699,7 @@ impl Parser {
                         self.next();
                         continue;
                     }
-                    args.push(self.parse_or()?);
+                    args.push(self.decide_what_parse_function_to_call_and_call_it()?);
                 }
                 Ok(Expr::FuncCall(name, args))
             }
@@ -698,7 +738,8 @@ impl Function {
         func: &FunctionTable,
         global_vars: &VariableTable,
         depth: usize,
-    ) -> Result<f64, String> {
+        trace: &mut Vec<String>,
+    ) -> Result<(f64), String> {
         let mut vars = global_vars.clone();
         if self.variables.len() != arguments.len() {
             return Err(format!(
@@ -709,16 +750,22 @@ impl Function {
         }
 
         for (name, value) in self.variables.iter().zip(arguments) {
-            let val = value.eval(global_vars, func, depth)?;
+            let val = value.eval(global_vars, func, depth, trace)?;
             vars.set_var(*name, Expr::Num(val));
         }
 
         // I think i might change it to vector in future in case i would want for a function to have multiple outputs, but it's not essential for current moment
-        let output = self.body.eval(&vars, func, depth)?;
+        let output = self.body.eval(&vars, func, depth, trace)?;
+
+        trace.push(format!(
+            "Function {} {:?} {}",
+            self.body, self.variables, output
+        ));
 
         Ok(output)
     }
 }
+
 struct FunctionTable(HashMap<String, Function>);
 impl FunctionTable {
     fn set_func(&mut self, name: String, func: Function) -> Result<(), String> {
@@ -767,6 +814,8 @@ fn highlight(src: &str) -> String {
     const GRAY: &str = "\x1b[90m"; // punctuation
     const RED: &str = "\x1b[31m"; // bad input
 
+    const KEYWORDS: &[&str] = &["mode:math", "mode:stat", "mode:logic", "mode:full"];
+
     let chars: Vec<char> = src.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -792,17 +841,22 @@ fn highlight(src: &str) -> String {
             prev = Some('x');
         } else if c.is_ascii_lowercase() {
             let s = i;
-            while i < chars.len() && chars[i].is_ascii_lowercase() {
+            while i < chars.len() && chars[i].is_ascii_lowercase() || chars[i].eq(&':') {
                 i += 1;
             }
+
+            let slice = &chars[s..i].iter().collect::<String>();
             let color = if chars.get(i) == Some(&'(') {
+                CYAN
+            } else if KEYWORDS.contains(&slice.as_str()) {
                 CYAN
             } else if i - s == 1 {
                 GREEN
             } else {
                 RED
             };
-            paint(&mut out, color, &chars[s..i].iter().collect::<String>());
+
+            paint(&mut out, color, slice);
             prev = Some('x');
         } else if "+-*/^=!<>&|".contains(c) {
             let op: String = if "=!<>".contains(c) && chars.get(i + 1) == Some(&'=') {
@@ -838,8 +892,16 @@ fn highlight(src: &str) -> String {
     }
     out.trim_end().to_string()
 }
-
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Modes {
+    Full,
+    Math,
+    Logic,
+    Stat,
+}
 fn main() {
+    let start = Instant::now();
+
     let mut args = env::args().skip(1);
     let input_path = args.next().unwrap_or_else(|| "input.txt".into());
     let prelude_path = args.next().unwrap_or_else(|| "prelude.txt".into());
@@ -854,16 +916,28 @@ fn main() {
 
     let expr = format!("{}{}", prelude, input);
     let mut tokenizer = Tokenizer::new(expr.clone());
-    let tokens = tokenizer.tokenize();
+    let mut tokens = tokenizer.tokenize();
+    let mode = match tokens.clone().first() {
+        Some(Token::Mode(m)) => {
+            tokens.remove(0);
+            *m
+        }
+        _ => Modes::Full,
+    };
+    if tokens.is_empty() {
+        println!("Nothing to evaluate.");
+        return;
+    }
     println!("Expression: {}", highlight(&expr));
     let mut parser = Parser {
         tokens,
         pos: 0,
         variables: VariableTable(HashMap::new()),
         functions: FunctionTable(HashMap::new()),
+        mode: mode.clone(),
     };
     let ast = parser.parse();
-
+    let mut trace = Vec::new();
     let mut vars = parser.variables;
     let func = &parser.functions;
     if let Ok(exprs) = ast {
@@ -873,14 +947,15 @@ fn main() {
             }
             println!("{};", highlight(&expr.to_string()));
             match expr.collapse() {
-                Expr::Assign(n, v) => match v.eval(&vars, func, 0) {
+                Expr::Assign(n, v) => match v.eval(&vars, func, 0, &mut trace) {
                     Ok(v) => {
                         vars.set_var(n, Expr::Num(v));
                         println!("{} = {}", n, v);
                     }
                     Err(e) => println!("Error: {}", e),
                 },
-                e => match e.eval(&vars, func, 0) {
+
+                e => match e.eval(&vars, func, 0, &mut trace) {
                     Ok(v) => println!("={}", v),
                     Err(e) => println!("Error: {}", e),
                 },
@@ -890,4 +965,7 @@ fn main() {
     } else {
         println!("{:?}", ast.err());
     }
+    let duration = start.elapsed();
+
+    println!("Time elapsed: {:?}", duration);
 }
