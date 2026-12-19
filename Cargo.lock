@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "rCalc"
+name = "r_calc"
 version = "0.1.0"

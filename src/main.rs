@@ -340,7 +340,7 @@ impl Tokenizer {
                     let mut stack = String::new();
 
                     while let Some(&d) = expr.peek() {
-                        if d.is_ascii_digit() {
+                        if d.is_ascii_digit() || d == '.' {
                             stack.push(d);
                             expr.next();
                         } else {
@@ -670,7 +670,8 @@ impl Parser {
                 let expr = self.parse_or()?;
                 match self.next() {
                     Some(Token::RParen) => Ok(expr),
-                    _ => Err("Expected ')'".to_string()),
+                    Some(Token::BadInput(a)) => Err(format!("Expected ')', but got {}", a)),
+                    _ => Err("An error accured".to_string()),
                 }
             }
             Some(Token::BadInput(input)) => Err(format!(
@@ -886,5 +887,7 @@ fn main() {
             }
             println!();
         }
+    } else {
+        println!("{:?}", ast.err());
     }
 }
