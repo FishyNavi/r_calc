@@ -487,6 +487,24 @@ impl Parser {
         self.pos += 1;
         t
     }
+    fn is_logic(t: &Token) -> bool {
+        matches!(
+            t,
+            Token::And
+                | Token::Or
+                | Token::Not
+                | Token::EqEq
+                | Token::NotEq
+                | Token::Lt
+                | Token::Gt
+                | Token::Le
+                | Token::Ge
+        )
+    }
+
+    fn mode_error(&self, t: &Token) -> String {
+        format!("{} is not allowed in mode {:?}", t, self.mode)
+    }
 
     // The one to rule them all
     fn parse(&mut self) -> Result<Vec<Expr>, String> {
@@ -546,7 +564,9 @@ impl Parser {
                 && valid_var_names
             {
                 self.next();
-                let body = self.parse_or()?.collapse();
+                let body = self
+                    .decide_what_parse_function_to_call_and_call_it()?
+                    .collapse();
 
                 // aaaaaaa
                 let variables: Vec<char> = args
@@ -571,7 +591,7 @@ impl Parser {
             self.pos = pos;
         }
 
-        self.parse_or()
+        self.decide_what_parse_function_to_call_and_call_it()
     }
 
     fn parse_or(&mut self) -> Result<Expr, String> {
@@ -674,11 +694,19 @@ impl Parser {
     }
 
     fn decide_what_parse_function_to_call_and_call_it(&mut self) -> Result<Expr, String> {
-        return if matches!(self.mode, Modes::Full | Modes::Logic) {
-            self.parse_or()
-        } else {
-            self.parse_expr()
-        };
+        match self.mode {
+            Modes::Full | Modes::Logic => self.parse_or(),
+            Modes::Math | Modes::Stat => {
+                let e = self.parse_expr()?;
+                // It stopped at logic stuff
+                if let Some(t) = self.peek() {
+                    if Self::is_logic(t) {
+                        return Err(self.mode_error(&t.clone()));
+                    }
+                }
+                Ok(e)
+            }
+        }
     }
 
     // Factors
@@ -704,10 +732,12 @@ impl Parser {
                 Ok(Expr::FuncCall(name, args))
             }
             Some(Token::Number(n)) => Ok(Expr::Num(n)),
-
+            Some(Token::Not) if !matches!(self.mode, Modes::Full | Modes::Logic) => {
+                Err(self.mode_error(&Token::Not))
+            }
             Some(Token::Plus) => self.parse_fact(), // Skip
             Some(Token::LParen) => {
-                let expr = self.parse_or()?;
+                let expr = self.decide_what_parse_function_to_call_and_call_it()?;
                 match self.next() {
                     Some(Token::RParen) => Ok(expr),
                     Some(Token::BadInput(a)) => Err(format!("Expected ')', but got {}", a)),
@@ -739,7 +769,7 @@ impl Function {
         global_vars: &VariableTable,
         depth: usize,
         trace: &mut Vec<String>,
-    ) -> Result<(f64), String> {
+    ) -> Result<f64, String> {
         let mut vars = global_vars.clone();
         if self.variables.len() != arguments.len() {
             return Err(format!(

@@ -1,2 +1,2 @@
-mode:stat;
-1+1
+mode:math;
+1&1
