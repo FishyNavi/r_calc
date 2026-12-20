@@ -8,7 +8,15 @@ on:
 
 env:
   BIN_NAME: r_calc
-  TXT_FILES: "11_detect.txt basic_helpers.txt bool_logic.txt digits.txt input.txt recursion.txt"
+  TXT_FILES: >-
+    examples/prelude/11_detect.txt
+    examples/prelude/basic_helpers.txt
+    examples/prelude/bool_logic.txt
+    examples/prelude/digits.txt
+    examples/prelude/recursion.txt
+    examples/input/basic_stat.txt
+    examples/input/circle.txt
+    input.txt
 
 jobs:
   package-linux:
@@ -29,7 +37,7 @@ jobs:
           rm -rf staging dist
           mkdir -p staging dist
           cp "target/release/${BIN_NAME}" staging/
-          cp ${TXT_FILES} staging/
+          cp --parents ${TXT_FILES} staging/
           tar -czf "dist/${BIN_NAME}-linux-x64.tar.gz" -C staging .
 
       - name: Upload archive artifact
