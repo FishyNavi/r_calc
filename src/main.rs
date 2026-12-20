@@ -1039,118 +1039,6 @@ fn normalize(val: f64) -> f64 {
         val
     }
 }
-
-fn main() {
-    let start = Instant::now();
-
-    let mut args = env::args().skip(1);
-    let input_path = args.next().unwrap_or_else(|| "input.txt".into());
-    let prelude_path = args.next().unwrap_or_else(|| "prelude.txt".into());
-
-    let prelude = fs::read_to_string(&prelude_path).unwrap_or_default();
-    let input = fs::read_to_string(&input_path).unwrap_or_default();
-
-    if input.trim().is_empty() {
-        println!("Nothing to evaluate.");
-        return;
-    }
-
-    let expr = format!("{}{}", prelude, input);
-    let mut tokenizer = Tokenizer::new(expr.clone());
-    let mut tokens = tokenizer.tokenize();
-    let mut graph_conf = (60, 30, 5);
-    let mode = match tokens.first().cloned() {
-        Some(Token::Mode(m)) => {
-            tokens.remove(0);
-            m
-        }
-        _ => Modes::Full,
-    };
-    if let Some(Token::GraphConf(w, h, l)) = tokens.first().cloned() {
-        tokens.remove(0);
-        graph_conf = (w, h, l);
-    }
-    if tokens.is_empty() {
-        println!("Nothing to evaluate.");
-        return;
-    }
-
-    println!("Expression: {}", highlight(&expr));
-    let mut parser = Parser {
-        tokens,
-        pos: 0,
-        variables: VariableTable(HashMap::new()),
-        functions: FunctionTable(HashMap::new()),
-        mode: mode.clone(),
-    };
-    let ast = parser.parse();
-    let mut trace = Vec::new();
-    let mut vars = parser.variables;
-    let func = &parser.functions;
-    let mut stat: Vec<(f64, f64)> = Vec::new();
-    if let Ok(exprs) = ast {
-        for expr in exprs {
-            if matches!(expr, Expr::NoOp) {
-                continue;
-            }
-            println!("{};", highlight(&expr.to_string()));
-            match expr.collapse() {
-                Expr::Assign(n, v) => match v.eval(&vars, func, 0, &mut trace) {
-                    Ok(v) => {
-                        vars.set_var(n, Expr::Num(v));
-                        println!("{} = {}", n, v);
-                    }
-                    Err(e) => println!("Error: {}", e),
-                },
-                Expr::Stat(v, body, from, to, step) => {
-                    let bounds = (
-                        from.eval(&vars, func, 0, &mut trace),
-                        to.eval(&vars, func, 0, &mut trace),
-                        step.eval(&vars, func, 0, &mut trace),
-                    );
-                    match bounds {
-                        (Ok(a), Ok(b), Ok(c)) if (c > 0.0 && a <= b) || (c < 0.0 && a >= b) => {
-                            let n = ((b - a) / c).floor() as usize;
-                            for i in 0..=n {
-                                let x = normalize(a + i as f64 * c);
-                                vars.set_var(v, Expr::Num(x));
-                                match body.eval(&vars, func, 0, &mut trace) {
-                                    Ok(r) => {
-                                        if parser.mode == Modes::Stat(false) {
-                                            println!("{} = {} -> {}", v, x, normalize(r));
-                                        } else {
-                                            stat.push((x, normalize(r)));
-                                        }
-                                    }
-                                    Err(e) => println!("{} = {} -> Error: {}", v, x, e),
-                                }
-                            }
-                        }
-                        (Ok(_), Ok(_), Ok(_)) => {
-                            println!("Error: Invalid arguments. Step must be the right direction.")
-                        }
-                        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
-                            println!("Error: {}", e)
-                        }
-                    }
-                }
-                e => match e.eval(&vars, func, 0, &mut trace) {
-                    Ok(v) => println!("={}", v),
-                    Err(e) => println!("Error: {}", e),
-                },
-            }
-            println!();
-        }
-    } else {
-        println!("{:?}", ast.err());
-    }
-    if parser.mode == Modes::Stat(true) {
-        braille_graph(stat, graph_conf);
-    }
-    let duration = start.elapsed();
-
-    println!("Time elapsed: {:?}", duration);
-}
 fn nice_step(span: f64, count: usize) -> f64 {
     let raw = span / count as f64;
     let mag = 10f64.powf(raw.log10().floor());
@@ -1349,4 +1237,116 @@ fn braille_graph(points: Vec<(f64, f64)>, size: (usize, usize, usize)) {
     }
 
     println!("{}", num_row.into_iter().collect::<String>().trim_end());
+}
+
+fn main() {
+    let start = Instant::now();
+
+    let mut args = env::args().skip(1);
+    let input_path = args.next().unwrap_or_else(|| "input.txt".into());
+    let prelude_path = args.next().unwrap_or_else(|| "prelude.txt".into());
+
+    let prelude = fs::read_to_string(&prelude_path).unwrap_or_default();
+    let input = fs::read_to_string(&input_path).unwrap_or_default();
+
+    if input.trim().is_empty() {
+        println!("Nothing to evaluate.");
+        return;
+    }
+
+    let expr = format!("{}{}", prelude, input);
+    let mut tokenizer = Tokenizer::new(expr.clone());
+    let mut tokens = tokenizer.tokenize();
+    let mut graph_conf = (60, 30, 5);
+    let mode = match tokens.first().cloned() {
+        Some(Token::Mode(m)) => {
+            tokens.remove(0);
+            m
+        }
+        _ => Modes::Full,
+    };
+    if let Some(Token::GraphConf(w, h, l)) = tokens.first().cloned() {
+        tokens.remove(0);
+        graph_conf = (w, h, l);
+    }
+    if tokens.is_empty() {
+        println!("Nothing to evaluate.");
+        return;
+    }
+
+    println!("Expression: {}", highlight(&expr));
+    let mut parser = Parser {
+        tokens,
+        pos: 0,
+        variables: VariableTable(HashMap::new()),
+        functions: FunctionTable(HashMap::new()),
+        mode: mode.clone(),
+    };
+    let ast = parser.parse();
+    let mut trace = Vec::new();
+    let mut vars = parser.variables;
+    let func = &parser.functions;
+    let mut stat: Vec<(f64, f64)> = Vec::new();
+    if let Ok(exprs) = ast {
+        for expr in exprs {
+            if matches!(expr, Expr::NoOp) {
+                continue;
+            }
+            println!("{};", highlight(&expr.to_string()));
+            match expr.collapse() {
+                Expr::Assign(n, v) => match v.eval(&vars, func, 0, &mut trace) {
+                    Ok(v) => {
+                        vars.set_var(n, Expr::Num(v));
+                        println!("{} = {}", n, v);
+                    }
+                    Err(e) => println!("Error: {}", e),
+                },
+                Expr::Stat(v, body, from, to, step) => {
+                    let bounds = (
+                        from.eval(&vars, func, 0, &mut trace),
+                        to.eval(&vars, func, 0, &mut trace),
+                        step.eval(&vars, func, 0, &mut trace),
+                    );
+                    match bounds {
+                        (Ok(a), Ok(b), Ok(c)) if (c > 0.0 && a <= b) || (c < 0.0 && a >= b) => {
+                            let n = ((b - a) / c).floor() as usize;
+                            for i in 0..=n {
+                                let x = normalize(a + i as f64 * c);
+                                vars.set_var(v, Expr::Num(x));
+                                match body.eval(&vars, func, 0, &mut trace) {
+                                    Ok(r) => {
+                                        if parser.mode == Modes::Stat(false) {
+                                            println!("{} = {} -> {}", v, x, normalize(r));
+                                        } else {
+                                            stat.push((x, normalize(r)));
+                                        }
+                                    }
+                                    Err(e) => println!("{} = {} -> Error: {}", v, x, e),
+                                }
+                            }
+                        }
+                        (Ok(_), Ok(_), Ok(_)) => {
+                            println!("Error: Invalid arguments. Step must be the right direction.")
+                        }
+                        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                            println!("Error: {}", e)
+                        }
+                    }
+                }
+                e => match e.eval(&vars, func, 0, &mut trace) {
+                    Ok(v) => println!("={}", v),
+                    Err(e) => println!("Error: {}", e),
+                },
+            }
+            println!();
+        }
+    } else {
+        println!("{:?}", ast.err());
+    }
+    if parser.mode == Modes::Stat(true) {
+        braille_graph(stat, graph_conf);
+    }
+    let duration = start.elapsed();
+
+    println!("Time elapsed: {:?}", duration);
 }
