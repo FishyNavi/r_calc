@@ -12,6 +12,7 @@ enum Token {
     LParen,
     RParen,
     Variable(char),
+    Differential(char),
     Function(String),
     Equal,
     Semicolon,
@@ -66,6 +67,7 @@ enum Expr {
     Mul(Box<Expr>, Box<Expr>),
     Div(Box<Expr>, Box<Expr>),
     FuncCall(String, Vec<Expr>),
+    Stat(char, Box<Expr>, Box<Expr>, Box<Expr>, Box<Expr>), // variable, body, start, end, step
     NoOp,
     Assign(char, Box<Expr>),
 
@@ -95,6 +97,7 @@ impl Display for Expr {
                 write!(f, "{}({})", name, args_str.join(", "))
             }
             Expr::Assign(name, val) => write!(f, "{} = {}", name, val),
+            Expr::Stat(a, b, c, d, e) => write!(f, "{} d{} {}, {}, {}", b, a, c, d, e), // f(x) dx 0, 10, 1;
             Expr::NoOp => Ok(()),
         }
     }
@@ -204,6 +207,7 @@ impl Expr {
                 _ => func.get_func(n)?.eval(v, func, vars, depth, trace),
             },
 
+            Expr::Stat(..) => Err("Statistics are only allowed at statement level".to_string()),
             Expr::Assign(..) => Err("Assignment is only allowed at statement level".to_string()),
             Expr::NoOp => Err("Nothing to evaluate".to_string()),
         }
@@ -280,6 +284,13 @@ impl Expr {
                 }
                 Expr::FuncCall(n, args)
             }
+            Expr::Stat(a, b, c, d, e) => Expr::Stat(
+                a,
+                Box::new(b.collapse()),
+                Box::new(c.collapse()),
+                Box::new(d.collapse()),
+                Box::new(e.collapse()),
+            ),
 
             Expr::Assign(n, e) => Expr::Assign(n, Box::new(e.collapse())),
             Expr::NoOp => Expr::NoOp,
@@ -372,7 +383,8 @@ impl Tokenizer {
                             }
                             let mut arg = String::new();
                             while let Some(&next) = expr.peek()
-                                && ('a'..='z').contains(&next)
+                                && (('a'..='z').collect::<String>() + ":") // If it works it works
+                                    .contains(&next.to_string())
                             {
                                 arg.push(next);
                                 expr.next();
@@ -390,9 +402,13 @@ impl Tokenizer {
                                     expr.next();
                                     tokens.push(Token::Mode(Modes::Logic));
                                 }
-                                ("stat", Some(';')) => {
+                                ("stat:table", Some(';')) => {
                                     expr.next();
-                                    tokens.push(Token::Mode(Modes::Stat));
+                                    tokens.push(Token::Mode(Modes::Stat(false)));
+                                }
+                                ("stat:graph", Some(';')) => {
+                                    expr.next();
+                                    tokens.push(Token::Mode(Modes::Stat(true)));
                                 }
                                 _ => tokens.push(Token::BadInput(format!("mode {arg}"))),
                             }
@@ -400,6 +416,10 @@ impl Tokenizer {
                         }
                         match (stack.len() > 1, expr.peek()) {
                             (_, Some('(')) => tokens.push(Token::Function(name)),
+                            (true, _) if stack.len() == 2 && stack[0] == 'd' => {
+                                // d*
+                                tokens.push(Token::Differential(stack[1]))
+                            }
                             (false, _) => tokens.push(Token::Variable(c)),
                             _ => tokens.push(Token::BadInput(name)),
                         }
@@ -501,9 +521,15 @@ impl Parser {
                 | Token::Ge
         )
     }
-
     fn mode_error(&self, t: &Token) -> String {
         format!("{} is not allowed in mode {:?}", t, self.mode)
+    }
+    fn forbid_math_in_logic(&self, t: &Token) -> Result<(), String> {
+        if self.mode == Modes::Logic {
+            Err(self.mode_error(t))
+        } else {
+            Ok(())
+        }
     }
 
     // The one to rule them all
@@ -591,7 +617,37 @@ impl Parser {
             self.pos = pos;
         }
 
-        self.decide_what_parse_function_to_call_and_call_it()
+        let body = self.decide_what_parse_function_to_call_and_call_it()?;
+
+        if self.mode == Modes::Stat(true | false)
+            && let Some(Token::Differential(v)) = self.peek().cloned()
+        {
+            self.next();
+            let mut bounds = Vec::new();
+            for i in 0..3 {
+                if i > 0 && self.next() != Some(Token::Comma) {
+                    return Err(
+                        "Wrong arguments. Expected 'start, end, step' after the differential"
+                            .to_string(),
+                    );
+                }
+                bounds.push(self.decide_what_parse_function_to_call_and_call_it());
+            }
+            let mut iter = bounds.into_iter();
+            let (a, b, c) = (
+                iter.next().unwrap()?,
+                iter.next().unwrap()?,
+                iter.next().unwrap()?,
+            );
+            return Ok(Expr::Stat(
+                v,
+                Box::new(body),
+                Box::new(a),
+                Box::new(b),
+                Box::new(c),
+            ));
+        }
+        Ok(body)
     }
 
     fn parse_or(&mut self) -> Result<Expr, String> {
@@ -640,11 +696,13 @@ impl Parser {
         while let Some(op) = self.peek() {
             match op {
                 Token::Plus => {
+                    self.forbid_math_in_logic(op)?;
                     self.next();
                     let right = self.parse_term()?;
                     left = Expr::Add(Box::new(left), Box::new(right));
                 }
                 Token::Minus => {
+                    self.forbid_math_in_logic(op)?;
                     self.next();
                     let right = self.parse_term()?;
                     left = Expr::Min(Box::new(left), Box::new(right));
@@ -661,11 +719,13 @@ impl Parser {
         while let Some(op) = self.peek() {
             match op {
                 Token::Multiply => {
+                    self.forbid_math_in_logic(op)?;
                     self.next();
                     let right = self.parse_power()?;
                     left = Expr::Mul(Box::new(left), Box::new(right))
                 }
                 Token::Divide => {
+                    self.forbid_math_in_logic(op)?;
                     self.next();
                     let right = self.parse_power()?;
                     left = Expr::Div(Box::new(left), Box::new(right))
@@ -680,12 +740,14 @@ impl Parser {
     // Powers
     fn parse_power(&mut self) -> Result<Expr, String> {
         if let Some(Token::Minus) = self.peek() {
+            self.forbid_math_in_logic(&Token::Minus)?;
             self.next();
             return Ok(Expr::Neg(Box::new(self.parse_power()?)));
         }
 
         let base = self.parse_fact()?;
         if let Some(Token::Pow) = self.peek() {
+            self.forbid_math_in_logic(&Token::Pow)?;
             self.next();
             let exp = self.parse_power()?; // Get exponent
             return Ok(Expr::Pow(Box::new(base), Box::new(exp)));
@@ -696,7 +758,7 @@ impl Parser {
     fn decide_what_parse_function_to_call_and_call_it(&mut self) -> Result<Expr, String> {
         match self.mode {
             Modes::Full | Modes::Logic => self.parse_or(),
-            Modes::Math | Modes::Stat => {
+            Modes::Math | Modes::Stat(_) => {
                 let e = self.parse_expr()?;
                 // It stopped at logic stuff
                 if let Some(t) = self.peek() {
@@ -735,7 +797,10 @@ impl Parser {
             Some(Token::Not) if !matches!(self.mode, Modes::Full | Modes::Logic) => {
                 Err(self.mode_error(&Token::Not))
             }
-            Some(Token::Plus) => self.parse_fact(), // Skip
+            Some(Token::Plus) => {
+                self.forbid_math_in_logic(&Token::Plus)?;
+                self.parse_fact()
+            } // Skip
             Some(Token::LParen) => {
                 let expr = self.decide_what_parse_function_to_call_and_call_it()?;
                 match self.next() {
@@ -789,7 +854,9 @@ impl Function {
 
         trace.push(format!(
             "Function {} {:?} {}",
-            self.body, self.variables, output
+            self.body,
+            self.variables,
+            normalize(output)
         ));
 
         Ok(output)
@@ -927,8 +994,19 @@ enum Modes {
     Full,
     Math,
     Logic,
-    Stat,
+    Stat(bool),
 }
+
+fn normalize(val: f64) -> f64 {
+    let factor = 1e12;
+    if val.abs() < 1e4 {
+        // Normalize, but only if it's small
+        (val * factor).round() / factor
+    } else {
+        val
+    }
+}
+
 fn main() {
     let start = Instant::now();
 
@@ -984,7 +1062,32 @@ fn main() {
                     }
                     Err(e) => println!("Error: {}", e),
                 },
-
+                Expr::Stat(v, body, from, to, step) => {
+                    let bounds = (
+                        from.eval(&vars, func, 0, &mut trace),
+                        to.eval(&vars, func, 0, &mut trace),
+                        step.eval(&vars, func, 0, &mut trace),
+                    );
+                    match bounds {
+                        (Ok(a), Ok(b), Ok(c)) if (c > 0.0 && a <= b) || (c < 0.0 && a >= b) => {
+                            let n = ((b - a) / c).floor() as usize;
+                            for i in 0..=n {
+                                let x = normalize(a + i as f64 * c);
+                                vars.set_var(v, Expr::Num(x));
+                                match body.eval(&vars, func, 0, &mut trace) {
+                                    Ok(r) => println!("{} = {} -> {}", v, x, normalize(r)),
+                                    Err(e) => println!("{} = {} -> Error: {}", v, x, e),
+                                }
+                            }
+                        }
+                        (Ok(_), Ok(_), Ok(_)) => {
+                            println!("Error: Invalid arguments. Step must be the right direction.")
+                        }
+                        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                            println!("Error: {}", e)
+                        }
+                    }
+                }
                 e => match e.eval(&vars, func, 0, &mut trace) {
                     Ok(v) => println!("={}", v),
                     Err(e) => println!("Error: {}", e),
@@ -995,6 +1098,8 @@ fn main() {
     } else {
         println!("{:?}", ast.err());
     }
+    println!("{:?}", trace);
+
     let duration = start.elapsed();
 
     println!("Time elapsed: {:?}", duration);
