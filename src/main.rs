@@ -1188,12 +1188,74 @@ fn braille_graph(points: Vec<(f64, f64)>, width: usize, height: usize) {
             }
         }
     }
-    for row in grid {
+
+    let y_step = 5.max(height / 6);
+    println!("        y ▲");
+    for (r, row) in grid.iter().enumerate() {
+        let do_label = r % y_step == 0;
+
+        let y_label = if (do_label || r == 0) && r != height - 1 {
+            let ratio = if height > 1 {
+                r as f64 / (height - 1) as f64
+            } else {
+                0.0
+            };
+            let val = max_y - ratio * (max_y - min_y);
+            format!("{:>14.2} ┤", val)
+        } else {
+            "               │".to_string() // 15 spaces
+        };
         let line: String = row
             .iter()
             .map(|&mask| char::from_u32(0x2800 + mask as u32).unwrap_or(' '))
             .collect();
 
-        println!("{}", line);
+        println!("{}{}", y_label, line);
     }
+
+    let x_step = 15.max(width / 6);
+    let mut label = "               └".to_string();
+
+    let mut col_labels = Vec::new();
+    for c in 0..width {
+        let do_label = c % x_step == 0 && (width - 1 - c) >= x_step / 2;
+        if (do_label || c == width - 1) && c != 0 {
+            label.push('┬');
+            col_labels.push(c);
+        } else {
+            label.push('─');
+        }
+    }
+
+    label.push_str("─▶ x");
+    println!("{}", label);
+
+    let mut num_row = vec![' '; 15 + width + 50]; //safety buffer trust
+    num_row[10..=12].copy_from_slice(&['0', '.', '0']);
+
+    let mut last_end = 0;
+
+    for c in col_labels {
+        let ratio = if width > 1 {
+            c as f64 / (width - 1) as f64
+        } else {
+            0.0
+        };
+        let val = min_x + ratio * (max_x - min_x);
+        let text = format!("{:.2}", val);
+
+        let center = 15 + c;
+        let start = center.saturating_sub(text.len() / 2);
+
+        if start >= last_end {
+            for (i, ch) in text.chars().enumerate() {
+                if start + i < num_row.len() {
+                    num_row[start + i] = ch;
+                }
+            }
+            last_end = start + text.len() + 1;
+        }
+    }
+
+    println!("{}", num_row.into_iter().collect::<String>().trim_end());
 }
