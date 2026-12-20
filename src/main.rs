@@ -1036,6 +1036,7 @@ fn main() {
         println!("Nothing to evaluate.");
         return;
     }
+
     println!("Expression: {}", highlight(&expr));
     let mut parser = Parser {
         tokens,
@@ -1048,6 +1049,7 @@ fn main() {
     let mut trace = Vec::new();
     let mut vars = parser.variables;
     let func = &parser.functions;
+    let mut stat: Vec<(f64, f64)> = Vec::new();
     if let Ok(exprs) = ast {
         for expr in exprs {
             if matches!(expr, Expr::NoOp) {
@@ -1075,7 +1077,10 @@ fn main() {
                                 let x = normalize(a + i as f64 * c);
                                 vars.set_var(v, Expr::Num(x));
                                 match body.eval(&vars, func, 0, &mut trace) {
-                                    Ok(r) => println!("{} = {} -> {}", v, x, normalize(r)),
+                                    Ok(r) => {
+                                        println!("{} = {} -> {}", v, x, normalize(r));
+                                        stat.push((x, normalize(r)));
+                                    }
                                     Err(e) => println!("{} = {} -> Error: {}", v, x, e),
                                 }
                             }
@@ -1098,9 +1103,97 @@ fn main() {
     } else {
         println!("{:?}", ast.err());
     }
-    println!("{:?}", trace);
-
+    if parser.mode == Modes::Stat(true) {
+        braille_graph(stat, 80, 40);
+    }
     let duration = start.elapsed();
 
     println!("Time elapsed: {:?}", duration);
+}
+fn braille_graph(points: Vec<(f64, f64)>, width: usize, height: usize) {
+    let points: Vec<(f64, f64)> = points
+        .iter()
+        .copied()
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .collect();
+    if points.len() < 2 || width == 0 || height == 0 {
+        println!("Not enough points for a graph");
+        return;
+    }
+
+    let min_x = points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let max_x = points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+    let min_y = points.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+    let max_y = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+
+    let span_x = max_x - min_x;
+    let span_y = max_y - min_y;
+
+    let (pw, ph) = (width * 2, height * 4);
+
+    let scale_x = (pw - 1) as f64 / span_x;
+    let scale_y = (ph - 1) as f64 / span_y;
+
+    let mut grid = vec![vec![0u8; width]; height];
+
+    let to_pixel_pos = |x: f64, y: f64| -> (usize, usize) {
+        let px = ((x - min_x) * scale_x).round() as usize;
+        let py = (ph - 1).saturating_sub(((y - min_y) * scale_y).round() as usize);
+        (px.min(pw - 1), py.min(ph - 1))
+    };
+    let mut set_point = |px: usize, py: usize| {
+        let bch = match (px % 2, py % 4) {
+            (0, 0) => 0x01,
+            (0, 1) => 0x02,
+            (0, 2) => 0x04,
+            (0, 3) => 0x40,
+            (1, 0) => 0x08,
+            (1, 1) => 0x10,
+            (1, 2) => 0x20,
+            (1, 3) => 0x80,
+            _ => 0,
+        };
+        grid[py / 4][px / 2] |= bch;
+    };
+
+    for pair in points.windows(2) {
+        let (mut x0, mut y0) = to_pixel_pos(pair[0].0, pair[0].1);
+        let (x1, y1) = to_pixel_pos(pair[1].0, pair[1].1);
+
+        let dx = x0.abs_diff(x1) as isize;
+        let dy = y0.abs_diff(y1) as isize;
+        let mut err = dx - dy;
+
+        loop {
+            set_point(x0, y0);
+            if x0 == x1 && y0 == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 > -dy {
+                err -= dy;
+                if x0 < x1 {
+                    x0 += 1;
+                } else {
+                    x0 -= 1;
+                }
+            }
+            if e2 < dx {
+                err += dx;
+                if y0 < y1 {
+                    y0 += 1;
+                } else {
+                    y0 -= 1;
+                }
+            }
+        }
+    }
+    for row in grid {
+        let line: String = row
+            .iter()
+            .map(|&mask| char::from_u32(0x2800 + mask as u32).unwrap_or(' '))
+            .collect();
+
+        println!("{}", line);
+    }
 }
