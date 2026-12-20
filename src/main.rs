@@ -27,6 +27,7 @@ enum Token {
     Or,
     Not,
     Mode(Modes),
+    GraphConf(usize, usize, usize), // w, h, labels
 }
 
 impl Display for Token {
@@ -82,7 +83,10 @@ impl Display for Expr {
         match self {
             Expr::Num(x) => write!(f, "{}", x),
             Expr::Var(x) => write!(f, "{}", x),
-            Expr::Neg(x) => write!(f, "-({})", x),
+            Expr::Neg(x) => match **x {
+                Expr::Num(_) | Expr::Var(_) => write!(f, "-{}", x),
+                _ => write!(f, "-({})", x),
+            },
             Expr::Pow(l, r) => write!(f, "({} ^ {})", l, r),
             Expr::Add(l, r) => write!(f, "({} + {})", l, r),
             Expr::Min(l, r) => write!(f, "({} - {})", l, r),
@@ -383,13 +387,27 @@ impl Tokenizer {
                             }
                             let mut arg = String::new();
                             while let Some(&next) = expr.peek()
-                                && (('a'..='z').collect::<String>() + ":") // If it works it works
-                                    .contains(&next.to_string())
+                                && (next.is_ascii_lowercase() // If it works it works(until it doesnt)
+                                    || next.is_ascii_digit()
+                                    || next == ':')
                             {
                                 arg.push(next);
                                 expr.next();
                             }
-                            match (arg.to_lowercase().as_str(), expr.peek()) {
+                            let arg = arg.to_lowercase();
+                            let parts: Vec<&str> = arg.split(':').collect();
+                            let (base, conf) = match parts.as_slice() {
+                                [a, b, w, h, l] => match (
+                                    w.parse::<usize>(),
+                                    h.parse::<usize>(),
+                                    l.parse::<usize>(),
+                                ) {
+                                    (Ok(w), Ok(h), Ok(l)) => (format!("{a}:{b}"), Some((w, h, l))),
+                                    _ => (arg.clone(), None),
+                                },
+                                _ => (arg.clone(), None),
+                            };
+                            match (base.as_str(), expr.peek()) {
                                 ("full", Some(';')) => {
                                     expr.next();
                                     tokens.push(Token::Mode(Modes::Full));
@@ -409,6 +427,9 @@ impl Tokenizer {
                                 ("stat:graph", Some(';')) => {
                                     expr.next();
                                     tokens.push(Token::Mode(Modes::Stat(true)));
+                                    if let Some((w, h, l)) = conf {
+                                        tokens.push(Token::GraphConf(w, h, l));
+                                    }
                                 }
                                 _ => tokens.push(Token::BadInput(format!("mode {arg}"))),
                             }
@@ -911,8 +932,6 @@ fn highlight(src: &str) -> String {
     const GRAY: &str = "\x1b[90m"; // punctuation
     const RED: &str = "\x1b[31m"; // bad input
 
-    const KEYWORDS: &[&str] = &["mode:math", "mode:stat", "mode:logic", "mode:full"];
-
     let chars: Vec<char> = src.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -930,22 +949,33 @@ fn highlight(src: &str) -> String {
         if c.is_whitespace() {
             i += 1;
         } else if c.is_ascii_digit() {
+            if prev == Some('x') || prev == Some('d') {
+                out.push(' ');
+            }
             let s = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
+            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
                 i += 1;
             }
             paint(&mut out, YELLOW, &chars[s..i].iter().collect::<String>());
             prev = Some('x');
         } else if c.is_ascii_lowercase() {
+            if prev == Some('x') || prev == Some(')') {
+                out.push(' ');
+            }
             let s = i;
-            while i < chars.len() && chars[i].is_ascii_lowercase() || chars[i].eq(&':') {
+            while i < chars.len()
+                && (chars[i].is_ascii_lowercase()
+                    || chars[i] == ':'
+                    || (chars[i].is_ascii_digit() && chars[s..i].contains(&':')))
+            {
                 i += 1;
             }
 
             let slice = &chars[s..i].iter().collect::<String>();
+            let is_diff = prev == Some(')') && i - s == 2 && slice.starts_with('d');
             let color = if chars.get(i) == Some(&'(') {
                 CYAN
-            } else if KEYWORDS.contains(&slice.as_str()) {
+            } else if slice.starts_with("mode:") || is_diff {
                 CYAN
             } else if i - s == 1 {
                 GREEN
@@ -954,7 +984,7 @@ fn highlight(src: &str) -> String {
             };
 
             paint(&mut out, color, slice);
-            prev = Some('x');
+            prev = Some(if is_diff { 'd' } else { 'x' });
         } else if "+-*/^=!<>&|".contains(c) {
             let op: String = if "=!<>".contains(c) && chars.get(i + 1) == Some(&'=') {
                 i += 2;
@@ -963,8 +993,11 @@ fn highlight(src: &str) -> String {
                 i += 1;
                 c.to_string()
             };
-            let unary = prev.map_or(true, |p| "+-*/^=!<>&|(,;".contains(p));
+            let unary = prev.map_or(true, |p| "+-*/^=!<>&|(,;d".contains(p));
             if op == "!" || (unary && (op == "-" || op == "+")) {
+                if prev == Some('d') {
+                    out.push(' ');
+                }
                 paint(&mut out, MAGENTA, &op);
             } else {
                 out.push(' ');
@@ -1025,13 +1058,18 @@ fn main() {
     let expr = format!("{}{}", prelude, input);
     let mut tokenizer = Tokenizer::new(expr.clone());
     let mut tokens = tokenizer.tokenize();
-    let mode = match tokens.clone().first() {
+    let mut graph_conf = (60, 30, 5);
+    let mode = match tokens.first().cloned() {
         Some(Token::Mode(m)) => {
             tokens.remove(0);
-            *m
+            m
         }
         _ => Modes::Full,
     };
+    if let Some(Token::GraphConf(w, h, l)) = tokens.first().cloned() {
+        tokens.remove(0);
+        graph_conf = (w, h, l);
+    }
     if tokens.is_empty() {
         println!("Nothing to evaluate.");
         return;
@@ -1078,8 +1116,11 @@ fn main() {
                                 vars.set_var(v, Expr::Num(x));
                                 match body.eval(&vars, func, 0, &mut trace) {
                                     Ok(r) => {
-                                        println!("{} = {} -> {}", v, x, normalize(r));
-                                        stat.push((x, normalize(r)));
+                                        if parser.mode == Modes::Stat(false) {
+                                            println!("{} = {} -> {}", v, x, normalize(r));
+                                        } else {
+                                            stat.push((x, normalize(r)));
+                                        }
                                     }
                                     Err(e) => println!("{} = {} -> Error: {}", v, x, e),
                                 }
@@ -1104,13 +1145,33 @@ fn main() {
         println!("{:?}", ast.err());
     }
     if parser.mode == Modes::Stat(true) {
-        braille_graph(stat, 80, 40);
+        braille_graph(stat, graph_conf);
     }
     let duration = start.elapsed();
 
     println!("Time elapsed: {:?}", duration);
 }
-fn braille_graph(points: Vec<(f64, f64)>, width: usize, height: usize) {
+fn nice_step(span: f64, count: usize) -> f64 {
+    let raw = span / count as f64;
+    let mag = 10f64.powf(raw.log10().floor());
+    let f = raw / mag;
+    let nice = if f <= 1.0 {
+        1.0
+    } else if f <= 2.0 {
+        2.0
+    } else if f <= 2.5 {
+        2.5
+    } else if f <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    nice * mag
+}
+
+fn braille_graph(points: Vec<(f64, f64)>, size: (usize, usize, usize)) {
+    let (width, height, labels) = size;
+    let labels = labels.max(1);
     let points: Vec<(f64, f64)> = points
         .iter()
         .copied()
@@ -1131,17 +1192,21 @@ fn braille_graph(points: Vec<(f64, f64)>, width: usize, height: usize) {
 
     let (pw, ph) = (width * 2, height * 4);
 
-    let scale_x = (pw - 1) as f64 / span_x;
-    let scale_y = (ph - 1) as f64 / span_y;
+    let scale = ((pw - 1) as f64 / span_x).min((ph - 1) as f64 / span_y);
+    let (scale_x, scale_y) = (scale, scale);
+
+    let max_x = min_x + (pw - 1) as f64 / scale;
+    let max_y = min_y + (ph - 1) as f64 / scale;
 
     let mut grid = vec![vec![0u8; width]; height];
+    let mut curve = vec![vec![false; width]; height];
 
     let to_pixel_pos = |x: f64, y: f64| -> (usize, usize) {
         let px = ((x - min_x) * scale_x).round() as usize;
         let py = (ph - 1).saturating_sub(((y - min_y) * scale_y).round() as usize);
         (px.min(pw - 1), py.min(ph - 1))
     };
-    let mut set_point = |px: usize, py: usize| {
+    let mut set_point = |px: usize, py: usize, is_curve: bool| {
         let bch = match (px % 2, py % 4) {
             (0, 0) => 0x01,
             (0, 1) => 0x02,
@@ -1154,7 +1219,23 @@ fn braille_graph(points: Vec<(f64, f64)>, width: usize, height: usize) {
             _ => 0,
         };
         grid[py / 4][px / 2] |= bch;
+        if is_curve {
+            curve[py / 4][px / 2] = true;
+        }
     };
+
+    if min_x <= 0.0 && max_x >= 0.0 {
+        let (ax, _) = to_pixel_pos(0.0, min_y);
+        for py in (0..ph).step_by(2) {
+            set_point(ax, py, false);
+        }
+    }
+    if min_y <= 0.0 && max_y >= 0.0 {
+        let (_, ay) = to_pixel_pos(min_x, 0.0);
+        for px in (0..pw).step_by(2) {
+            set_point(px, ay, false);
+        }
+    }
 
     for pair in points.windows(2) {
         let (mut x0, mut y0) = to_pixel_pos(pair[0].0, pair[0].1);
@@ -1165,7 +1246,7 @@ fn braille_graph(points: Vec<(f64, f64)>, width: usize, height: usize) {
         let mut err = dx - dy;
 
         loop {
-            set_point(x0, y0);
+            set_point(x0, y0, true);
             if x0 == x1 && y0 == y1 {
                 break;
             }
@@ -1189,39 +1270,57 @@ fn braille_graph(points: Vec<(f64, f64)>, width: usize, height: usize) {
         }
     }
 
-    let y_step = 5.max(height / 6);
-    println!("        y ▲");
-    for (r, row) in grid.iter().enumerate() {
-        let do_label = r % y_step == 0;
+    let step_x = nice_step(max_x - min_x, labels);
+    let step_y = nice_step(max_y - min_y, labels);
 
-        let y_label = if (do_label || r == 0) && r != height - 1 {
-            let ratio = if height > 1 {
-                r as f64 / (height - 1) as f64
-            } else {
-                0.0
-            };
-            let val = max_y - ratio * (max_y - min_y);
-            format!("{:>14.2} ┤", val)
-        } else {
-            "               │".to_string() // 15 spaces
+    let mut x_ticks: Vec<(usize, f64)> = Vec::new();
+    let mut k = (min_x / step_x - 1e-9).ceil();
+    while k * step_x <= max_x + step_x * 1e-9 {
+        let v = k * step_x + 0.0;
+        x_ticks.push((
+            (((v - min_x) * scale).round() as usize / 2).min(width - 1),
+            v,
+        ));
+        k += 1.0;
+    }
+    let mut y_ticks: Vec<Option<f64>> = vec![None; height];
+    let mut k = (min_y / step_y - 1e-9).ceil();
+    while k * step_y <= max_y + step_y * 1e-9 {
+        let v = k * step_y + 0.0;
+        let py = (ph - 1).saturating_sub(((v - min_y) * scale).round() as usize);
+        y_ticks[(py / 4).min(height - 1)] = Some(v);
+        k += 1.0;
+    }
+
+    println!("             y ▲");
+
+    const CYAN: &str = "\x1b[36m";
+    const RESET: &str = "\x1b[0m";
+    for (r, row) in grid.iter().enumerate() {
+        let y_label = match y_ticks[r] {
+            Some(v) => format!("{:>14.2} ┤", v),
+            None => "               │".to_string(), // 15 spaces
         };
         let line: String = row
             .iter()
-            .map(|&mask| char::from_u32(0x2800 + mask as u32).unwrap_or(' '))
+            .enumerate()
+            .map(|(c, &mask)| {
+                let ch = char::from_u32(0x2800 + mask as u32).unwrap_or(' ');
+                if curve[r][c] {
+                    format!("{CYAN}{ch}{RESET}")
+                } else {
+                    ch.to_string()
+                }
+            })
             .collect();
 
         println!("{}{}", y_label, line);
     }
 
-    let x_step = 15.max(width / 6);
     let mut label = "               └".to_string();
-
-    let mut col_labels = Vec::new();
     for c in 0..width {
-        let do_label = c % x_step == 0 && (width - 1 - c) >= x_step / 2;
-        if (do_label || c == width - 1) && c != 0 {
+        if x_ticks.iter().any(|&(col, _)| col == c) {
             label.push('┬');
-            col_labels.push(c);
         } else {
             label.push('─');
         }
@@ -1230,21 +1329,13 @@ fn braille_graph(points: Vec<(f64, f64)>, width: usize, height: usize) {
     label.push_str("─▶ x");
     println!("{}", label);
 
-    let mut num_row = vec![' '; 15 + width + 50]; //safety buffer trust
-    num_row[10..=12].copy_from_slice(&['0', '.', '0']);
-
+    let mut num_row = vec![' '; 16 + width + 50]; // safety buffer trust
     let mut last_end = 0;
 
-    for c in col_labels {
-        let ratio = if width > 1 {
-            c as f64 / (width - 1) as f64
-        } else {
-            0.0
-        };
-        let val = min_x + ratio * (max_x - min_x);
+    for (c, val) in x_ticks {
         let text = format!("{:.2}", val);
 
-        let center = 15 + c;
+        let center = 16 + c;
         let start = center.saturating_sub(text.len() / 2);
 
         if start >= last_end {
